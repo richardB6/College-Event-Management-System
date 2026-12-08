@@ -44,8 +44,7 @@ function renderHome() {
   );
 }
 
-function renderAt(path: string, page: React.ReactNode) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderAt(path: string, page: React.ReactNode, queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
@@ -199,6 +198,14 @@ describe('public landing page', () => {
   });
 
   it('sends an unauthenticated student to login with a safe event return path without registering', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(['student', 'registrations'], [{
+      reg_id: 23,
+      event_id: event.event_id,
+      event_name: event.event_name,
+      club_name: event.club_name,
+      status: 'confirmed',
+    }]);
     const methods: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method) methods.push(init.method);
@@ -213,12 +220,30 @@ describe('public landing page', () => {
       return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     vi.stubGlobal('fetch', fetchMock);
-    renderAt('/events', <EventsPage />);
+    renderAt('/events', <EventsPage />, queryClient);
 
     fireEvent.click(await screen.findByRole('link', { name: 'Log in to Register' }));
 
     expect(screen.getByTestId('route-location')).toHaveTextContent('/student/login');
     expect(screen.getByTestId('route-state')).toHaveTextContent('"/events/17"');
     expect(methods).not.toContain('POST');
+  });
+
+  it('uses a neutral action while authentication is loading', async () => {
+    let resolveAuth!: (response: Response) => void;
+    const authResponse = new Promise<Response>(resolve => { resolveAuth = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith('/auth/me')) return authResponse;
+      const payload = path.endsWith('/public/events') ? [event]
+        : path.endsWith('/public/clubs') ? [{ club_id: 1, club_name: 'Coding Club' }]
+          : {};
+      return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+    renderAt('/events', <EventsPage />);
+
+    expect(await screen.findByRole('button', { name: 'Checking account…' })).toBeDisabled();
+    resolveAuth(new Response(JSON.stringify({ user: null }), { status: 200 }));
+    expect(await screen.findByRole('link', { name: 'Log in to Register' })).toBeInTheDocument();
   });
 });

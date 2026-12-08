@@ -27,11 +27,11 @@ function Pagination({ page, limit, total, onPageChange }: { page: number; limit:
 function usePagedData<T>(path: string, key: string, page: number, search: string) {
   const params = new URLSearchParams({ page: String(page), limit: '25' });
   if (search.trim()) params.set('search', search.trim());
-  return useQuery({ queryKey: ['admin', key, page, search], queryFn: () => api<PageResult<T>>(`${path}?${params}`), placeholderData: previous => previous });
+  return useQuery({ queryKey: ['admin', key, page, search], queryFn: ({ signal }) => api<PageResult<T>>(`${path}?${params}`, { signal }), placeholderData: previous => previous });
 }
 
 export function AdminDashboardPage() {
-  const dashboard = useQuery({ queryKey: ['admin', 'dashboard'], queryFn: () => api<DashboardData>('/admin/dashboard') });
+  const dashboard = useQuery({ queryKey: ['admin', 'dashboard'], queryFn: ({ signal }) => api<DashboardData>('/admin/dashboard', { signal }) });
   if (dashboard.isLoading) return <PageLoader label="Loading your campus overview…" />;
   if (dashboard.isError || !dashboard.data) return <div className="portal-content"><QueryError /></div>;
   const data = dashboard.data;
@@ -99,12 +99,12 @@ export function AdminStudentsPage() {
   if (accountStatus) params.set('account_status', accountStatus);
   const students = useQuery({
     queryKey: ['admin', 'students', page, search, department, year, membership, accountStatus],
-    queryFn: () => api<PageResult<Student>>(`/admin/students?${params}`),
+    queryFn: ({ signal }) => api<PageResult<Student>>(`/admin/students?${params}`, { signal }),
     placeholderData: previous => previous,
   });
   const config = useQuery({
     queryKey: ['public-config'],
-    queryFn: () => api<{ departments: Department[]; academic_years: number[] }>('/public/config'),
+    queryFn: ({ signal }) => api<{ departments: Department[]; academic_years: number[] }>('/public/config', { signal }),
     staleTime: Infinity,
   });
   const form = useForm<StudentInput, unknown, StudentValues>({ resolver: zodResolver(studentSchema) });
@@ -175,7 +175,7 @@ export function AdminStudentDetailPage() {
   const { studentId = '' } = useParams();
   const query = useQuery({
     queryKey: ['admin', 'student', studentId],
-    queryFn: () => api<AdminStudentProfile>(`/admin/students/${studentId}`),
+    queryFn: ({ signal }) => api<AdminStudentProfile>(`/admin/students/${studentId}`, { signal }),
     enabled: /^\d+$/.test(studentId),
   });
   if (query.isLoading) return <PageLoader label="Loading student profile…" />;
@@ -231,7 +231,7 @@ export function AdminClubDetailPage() {
   const { clubId = '' } = useParams();
   const query = useQuery({
     queryKey: ['admin', 'club', clubId],
-    queryFn: () => api<AdminClubProfile>(`/admin/clubs/${clubId}`),
+    queryFn: ({ signal }) => api<AdminClubProfile>(`/admin/clubs/${clubId}`, { signal }),
     enabled: /^\d+$/.test(clubId),
   });
   if (query.isLoading) return <PageLoader label="Loading club details…" />;
@@ -262,11 +262,11 @@ export function AdminOrganizersPage() {
   const notify = useToast();
   const organizers = useQuery({
     queryKey: ['admin', 'organizers'],
-    queryFn: () => api<OrganizerAccount[]>('/admin/organizers'),
+    queryFn: ({ signal }) => api<OrganizerAccount[]>('/admin/organizers', { signal }),
   });
   const clubs = useQuery({
     queryKey: ['admin', 'clubs', 'organizer-options'],
-    queryFn: () => api<PageResult<Club>>('/admin/clubs?limit=100'),
+    queryFn: ({ signal }) => api<PageResult<Club>>('/admin/clubs?limit=100', { signal }),
   });
   const create = useMutation({
     mutationFn: () => api<{ email: string; temporary_password: string }>('/admin/organizers', {
@@ -304,7 +304,7 @@ export function AdminSettingsPage() {
   const notify = useToast();
   const settings = useQuery({
     queryKey: ['admin', 'settings', 'waitlist'],
-    queryFn: () => api<{ confirmation_minutes: number }>('/admin/settings/waitlist'),
+    queryFn: ({ signal }) => api<{ confirmation_minutes: number }>('/admin/settings/waitlist', { signal }),
   });
   useEffect(() => {
     if (settings.data) setConfirmationMinutes(String(settings.data.confirmation_minutes));
@@ -466,13 +466,13 @@ export function OrganizerDashboardPage() {
   const notify = useToast();
   const clubQuery = useQuery({
     queryKey: ['organizer', 'club'],
-    queryFn: () => api<{ club: Club; events: Event[] }>('/organizer/club'),
+    queryFn: ({ signal }) => api<{ club: Club; events: Event[] }>('/organizer/club', { signal }),
   });
   const membersParams = new URLSearchParams({ page: String(memberPage), limit: '8' });
   if (memberSearch.trim()) membersParams.set('search', memberSearch.trim());
   const membersQuery = useQuery({
     queryKey: ['organizer', 'members', memberPage, memberSearch],
-    queryFn: () => api<PageResult<{ membership_id: number; student_id: number; student_name: string; usn: string | null; year: number; department_name: string | null; designation: string; joined_at: string }>>(`/organizer/members?${membersParams}`),
+    queryFn: ({ signal }) => api<PageResult<{ membership_id: number; student_id: number; student_name: string; usn: string | null; year: number; department_name: string | null; designation: string; joined_at: string }>>(`/organizer/members?${membersParams}`, { signal }),
     placeholderData: previous => previous,
   });
   const form = useForm<ClubValues>({ resolver: zodResolver(clubSchema) });
@@ -577,7 +577,7 @@ export function OrganizerMembersPage() {
   const [page, setPage] = useState(1);
   const config = useQuery({
     queryKey: ['public-config'],
-    queryFn: () => api<{ departments: Department[] }>('/public/config'),
+    queryFn: ({ signal }) => api<{ departments: Department[] }>('/public/config', { signal }),
     staleTime: Infinity,
   });
   const params = new URLSearchParams({ page: String(page), limit: '25' });
@@ -586,7 +586,7 @@ export function OrganizerMembersPage() {
   if (department) params.set('department_code', department);
   const members = useQuery({
     queryKey: ['organizer', 'members', page, search, year, department],
-    queryFn: () => api<PageResult<{ membership_id: number; student_name: string; usn: string | null; year: number; department_name: string | null; designation: string; joined_at: string }>>(`/organizer/members?${params}`),
+    queryFn: ({ signal }) => api<PageResult<{ membership_id: number; student_name: string; usn: string | null; year: number; department_name: string | null; designation: string; joined_at: string }>>(`/organizer/members?${params}`, { signal }),
     placeholderData: previous => previous,
   });
   useEffect(() => { setPage(1); }, [search, year, department]);
@@ -633,14 +633,19 @@ export function AdminEventsPage() {
   const params = new URLSearchParams({ page: String(page), limit: '25' });
   if (search.trim()) params.set('search', search.trim());
   if (club) params.set('club_id', club);
-  const events = useQuery({ queryKey: ['admin', 'events', page, search, club], queryFn: () => api<PageResult<Event>>(`/admin/events?${params}`), placeholderData: previous => previous });
-  const clubs = useQuery({ queryKey: ['admin', 'clubs', 'dropdown'], queryFn: () => api<PageResult<Club>>('/admin/clubs?limit=100') });
+  const events = useQuery({ queryKey: ['admin', 'events', page, search, club], queryFn: ({ signal }) => api<PageResult<Event>>(`/admin/events?${params}`, { signal }), placeholderData: previous => previous });
+  const clubs = useQuery({ queryKey: ['admin', 'clubs', 'dropdown'], queryFn: ({ signal }) => api<PageResult<Club>>('/admin/clubs?limit=100', { signal }) });
   const organizers = useQuery({
     queryKey: ['admin', 'organizers'],
-    queryFn: () => api<OrganizerAccount[]>('/admin/organizers'),
+    queryFn: ({ signal }) => api<OrganizerAccount[]>('/admin/organizers', { signal }),
     enabled: user?.role === 'admin',
   });
   const form = useForm<EventInput, unknown, EventValues>({ resolver: zodResolver(eventSchema) });
+  const capacityInput = form.watch('capacity');
+  const occupiedSeats = editing ? editing.confirmed_count ?? 0 : 0;
+  const capacityBelowOccupied = Boolean(editing
+    && Number.isFinite(Number(capacityInput))
+    && Number(capacityInput) < occupiedSeats);
   useEffect(() => { setPage(1); }, [search, club]);
   const save = useMutation({
     mutationFn: (values: EventValues) => editing
@@ -693,10 +698,10 @@ export function AdminEventsPage() {
         <div className="form-row"><label className="form-field"><span>End date</span><input {...form.register('end_date')} type="date" />{form.formState.errors.end_date && <small className="field-error">{form.formState.errors.end_date.message}</small>}</label><label className="form-field"><span>End time</span><input {...form.register('end_time')} type="time" />{form.formState.errors.end_time && <small className="field-error">{form.formState.errors.end_time.message}</small>}</label></div>
         <label className="form-field"><span>Location</span><input {...form.register('location')} placeholder="e.g. Main auditorium" />{form.formState.errors.location && <small className="field-error">{form.formState.errors.location.message}</small>}</label>
         <label className="form-field"><span>Organizing club</span><select {...form.register('club_id')}><option value="0">Select a club</option>{clubs.data?.items.map(item => <option value={item.club_id} key={item.club_id}>{item.club_name}</option>)}</select>{form.formState.errors.club_id && <small className="field-error">{form.formState.errors.club_id.message}</small>}</label>
-        <div className="form-row"><label className="form-field"><span>Entry fee (₹)</span><input {...form.register('entry_fee')} type="number" min="0" step="0.01" />{form.formState.errors.entry_fee && <small className="field-error">{form.formState.errors.entry_fee.message}</small>}</label><label className="form-field"><span>Maximum participants</span><input {...form.register('capacity')} type="number" min="1" step="1" />{form.formState.errors.capacity && <small className="field-error">{form.formState.errors.capacity.message}</small>}</label></div>
+        <div className="form-row"><label className="form-field"><span>Entry fee (₹)</span><input {...form.register('entry_fee')} type="number" min="0" step="0.01" />{form.formState.errors.entry_fee && <small className="field-error">{form.formState.errors.entry_fee.message}</small>}</label><label className="form-field"><span>Maximum participants</span><input {...form.register('capacity')} type="number" min="1" step="1" />{editing && <small>{occupiedSeats} seats are currently occupied.</small>}{form.formState.errors.capacity && <small className="field-error">{form.formState.errors.capacity.message}</small>}{capacityBelowOccupied && <small className="field-error">Capacity cannot be lower than {occupiedSeats} because {occupiedSeats} seats are already occupied.</small>}</label></div>
         <div className="form-row"><label className="form-field"><span>Registration opens</span><input {...form.register('registration_opens_at')} type="datetime-local" /></label><label className="form-field"><span>Registration closes</span><input {...form.register('registration_closes_at')} type="datetime-local" /></label></div>
         <label className="form-field"><span>Publication</span><select {...form.register('status')}><option value="published">Published</option>{(!editing || editing.status === 'draft') && <option value="draft">Draft</option>}</select></label>
-        <div className="modal-actions"><Button type="button" variant="secondary" onClick={() => setEditing(undefined)}>Cancel</Button><Button disabled={save.isPending}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Schedule event'}</Button></div>
+        <div className="modal-actions"><Button type="button" variant="secondary" onClick={() => setEditing(undefined)}>Cancel</Button><Button disabled={save.isPending || capacityBelowOccupied}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Schedule event'}</Button></div>
       </form>
     </Modal>
   </div>;
@@ -722,7 +727,7 @@ export function AdminEventDetailPage() {
   const basePath = isOrganizer ? '/organizer' : '/admin';
   const query = useQuery({
     queryKey: ['admin', 'event', eventId],
-    queryFn: () => api<AdminEventProfile>(`/admin/events/${eventId}`),
+    queryFn: ({ signal }) => api<AdminEventProfile>(`/admin/events/${eventId}`, { signal }),
     enabled: /^\d+$/.test(eventId),
   });
   if (query.isLoading) return <PageLoader label="Loading event details…" />;
@@ -749,7 +754,7 @@ export function AdminRegistrationsPage() {
   const notify = useToast();
   const params = new URLSearchParams({ page: String(page), limit: '25' });
   if (search.trim()) params.set('search', search.trim());
-  const registrations = useQuery({ queryKey: ['admin', 'registrations', page, search], queryFn: () => api<PageResult<Registration>>(`/admin/registrations?${params}`), placeholderData: previous => previous });
+  const registrations = useQuery({ queryKey: ['admin', 'registrations', page, search], queryFn: ({ signal }) => api<PageResult<Registration>>(`/admin/registrations?${params}`, { signal }), placeholderData: previous => previous });
   const remove = useMutation({
     mutationFn: (id: number) => api<void>(`/admin/registrations/${id}`, { method: 'DELETE' }),
     onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['admin'] }); notify('Registration cancelled.'); },
@@ -766,7 +771,7 @@ export function AdminRegistrationsPage() {
 }
 
 export function AdminActivityPage() {
-  const activity = useQuery({ queryKey: ['admin', 'activity'], queryFn: () => api<PageResult<DashboardData['recent_activity'][number]>>('/admin/audit-logs?limit=100') });
+  const activity = useQuery({ queryKey: ['admin', 'activity'], queryFn: ({ signal }) => api<PageResult<DashboardData['recent_activity'][number]>>('/admin/audit-logs?limit=100', { signal }) });
   return <div className="portal-content">
     <PageTitle eyebrow="ADMINISTRATIVE AUDIT" title="Activity log" description="A record of administrative and student account actions." />
     <Card className="table-card"><div className="table-toolbar"><div><h2>Recent activity</h2><p>Passwords, session identifiers, and unnecessary personal data are never logged.</p></div><span className="table-count">{activity.data?.total ?? '—'} records</span></div>

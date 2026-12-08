@@ -16,23 +16,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const authQuery = useQuery({
     queryKey: ['auth'],
-    queryFn: () => api<{ user: AuthUser | null }>('/auth/me'),
+    queryFn: ({ signal }) => api<{ user: AuthUser | null }>('/auth/me', { signal }),
     retry: false,
     staleTime: 30_000,
   });
 
   const signIn = useCallback(async (path: string, payload: Record<string, string | number>) => {
     const result = await api<{ user: AuthUser }>(path, { method: 'POST', body: JSON.stringify(payload) });
-    await refreshCsrfToken();
+    const accountData = (query: { queryKey: readonly unknown[] }) => query.queryKey[0] !== 'auth';
+    await queryClient.cancelQueries({ predicate: accountData });
+    queryClient.removeQueries({ predicate: accountData });
     queryClient.setQueryData(['auth'], { user: result.user });
+    await refreshCsrfToken();
     return result.user;
   }, [queryClient]);
 
   const signOut = useCallback(async () => {
     await api<void>('/auth/logout', { method: 'POST' });
-    await refreshCsrfToken();
+    const accountData = (query: { queryKey: readonly unknown[] }) => query.queryKey[0] !== 'auth';
+    await queryClient.cancelQueries({ predicate: accountData });
+    queryClient.removeQueries({ predicate: accountData });
     queryClient.setQueryData(['auth'], { user: null });
-    await queryClient.invalidateQueries();
+    await refreshCsrfToken();
   }, [queryClient]);
 
   const value = useMemo<AuthContextValue>(() => ({

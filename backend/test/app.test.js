@@ -254,6 +254,74 @@ test('club image uploads reject invalid content and serve validated image files'
     const storedFile = path.join(__dirname, '..', 'uploads', 'clubs', path.basename(uploaded.body.image_path));
     t.after(() => { if (fs.existsSync(storedFile)) fs.unlinkSync(storedFile); });
     await request(app).get(uploaded.body.image_path).expect(200);
+
+    const clubFields = {
+        club_name: 'Image Club',
+        description: 'Club with an uploaded image.',
+        category: 'Technology',
+        president_name: 'Club President',
+        president_email: 'image-president@example.edu',
+        president_phone: '+1 555 0100',
+        logo_path: uploaded.body.image_path,
+        banner_path: uploaded.body.image_path,
+    };
+    const created = await admin.post('/api/admin/clubs')
+        .set('X-CSRF-Token', token)
+        .send(clubFields)
+        .expect(201);
+    let paths = db.prepare('SELECT logo_path, banner_path FROM CLUB WHERE club_id = ?').get(created.body.club_id);
+    assert.equal(paths.logo_path, uploaded.body.image_path);
+    assert.equal(paths.banner_path, uploaded.body.image_path);
+
+    await admin.patch(`/api/admin/clubs/${created.body.club_id}`)
+        .set('X-CSRF-Token', token)
+        .send({ ...clubFields, logo_path: null })
+        .expect(200);
+    paths = db.prepare('SELECT logo_path, banner_path FROM CLUB WHERE club_id = ?').get(created.body.club_id);
+    assert.equal(paths.logo_path, null);
+    assert.equal(paths.banner_path, uploaded.body.image_path);
+
+    const legacy = await admin.post('/api/clubs')
+        .set('X-CSRF-Token', token)
+        .send({ club_name: 'Legacy Profile Club' });
+    assert.equal(legacy.status, 201, JSON.stringify(legacy.body));
+    await admin.put(`/api/clubs/${legacy.body.club_id}`)
+        .set('X-CSRF-Token', token)
+        .send({ club_name: 'Updated Legacy Profile Club', logo_path: uploaded.body.image_path })
+        .expect(200);
+    const legacyClub = db.prepare('SELECT * FROM CLUB WHERE club_id = ?').get(legacy.body.club_id);
+    assert.equal(legacyClub.club_name, 'Updated Legacy Profile Club');
+    assert.equal(legacyClub.category, 'Other');
+    assert.equal(legacyClub.logo_path, uploaded.body.image_path);
+    assert.equal(legacyClub.banner_path, null);
+
+    const directory = path.dirname(storedFile);
+    fs.mkdirSync(directory, { recursive: true });
+    const staleOrphan = path.join(directory, '11111111-1111-4111-8111-111111111111.png');
+    const staleReferenced = path.join(directory, '22222222-2222-4222-8222-222222222222.webp');
+    const staleNonUuid = path.join(directory, 'legacy-upload.png');
+    for (const file of [staleOrphan, staleReferenced, staleNonUuid]) {
+        fs.writeFileSync(file, pngHeader);
+        const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+        fs.utimesSync(file, old, old);
+    }
+    db.prepare('UPDATE CLUB SET logo_path = ?, banner_path = ? WHERE club_id = 1')
+        .run('/uploads/clubs/22222222-2222-4222-8222-222222222222.webp',
+            '/uploads/clubs/22222222-2222-4222-8222-222222222222.webp');
+    t.after(() => {
+        for (const file of [staleOrphan, staleReferenced, staleNonUuid]) {
+            if (fs.existsSync(file)) fs.unlinkSync(file);
+        }
+    });
+    const cleanupTriggerUpload = await admin.post('/api/admin/club-images')
+        .set('X-CSRF-Token', token)
+        .attach('image', pngHeader, { filename: 'trigger-cleanup.png', contentType: 'image/png' })
+        .expect(201);
+    const cleanupTriggerFile = path.join(directory, path.basename(cleanupTriggerUpload.body.image_path));
+    t.after(() => { if (fs.existsSync(cleanupTriggerFile)) fs.unlinkSync(cleanupTriggerFile); });
+    assert.equal(fs.existsSync(staleOrphan), false);
+    assert.equal(fs.existsSync(staleReferenced), true);
+    assert.equal(fs.existsSync(staleNonUuid), true);
 });
 
 test('student signup, CSRF, private profile, registration ownership, and logout work', async () => {
@@ -666,6 +734,136 @@ test('cancelling an event releases active registrations and notifies every atten
     }
 });
 
+test('schedule changes notify active registrants once per change and legacy event routes retain modern side effects', async () => {
+    db.prepare(`
+        UPDATE EVENT SET status = 'published', event_date = '2099-06-15', end_date = '2099-06-15',
+            start_time = '10:00', end_time = '11:00', timezone = 'Asia/Kolkata', capacity = 2
+        WHERE event_id = 1
+    `).run();
+    const students = [request.agent(app), request.agent(app)];
+    await registerStudent(students[0], {
+        usn: '2BU24CS051',
+        full_name: 'Schedule Student One',
+        email: 'schedule-one@gmail.com',
+    });
+    await registerStudent(students[1], {
+        usn: '2BU24CS052',
+        full_name: 'Schedule Student Two',
+        email: 'schedule-two@gmail.com',
+    });
+    for (const student of students) {
+        const token = await csrf(student);
+        await student.post('/api/student/registrations')
+            .set('X-CSRF-Token', token)
+            .send({ event_id: 1 })
+            .expect(201);
+    }
+
+    const admin = request.agent(app);
+    await loginAdmin(admin);
+    const token = await csrf(admin);
+    const eventBody = overrides => {
+        const row = db.prepare('SELECT * FROM EVENT WHERE event_id = 1').get();
+        return {
+            event_name: row.event_name,
+            event_date: row.event_date,
+            end_date: row.end_date,
+            start_time: row.start_time,
+            end_time: row.end_time,
+            timezone: row.timezone,
+            location: row.location,
+            club_id: row.club_id,
+            description: row.description,
+            capacity: row.capacity,
+            status: row.status,
+            ...overrides,
+        };
+    };
+
+    const invalidCapacity = await admin.patch('/api/admin/events/1')
+        .set('X-CSRF-Token', token)
+        .send(eventBody({ capacity: 1 }))
+        .expect(400);
+    assert.match(invalidCapacity.body.error, /capacity cannot be lower/i);
+    assert.throws(
+        () => db.prepare('UPDATE EVENT SET capacity = 1 WHERE event_id = 1').run(),
+        error => error.code === 'SQLITE_CONSTRAINT_TRIGGER' && error.message === 'CAPACITY_BELOW_REGISTRATIONS',
+    );
+
+    await admin.patch('/api/admin/events/1')
+        .set('X-CSRF-Token', token)
+        .send(eventBody({ event_date: '2099-06-16', end_date: '2099-06-16' }))
+        .expect(200);
+    assert.equal(db.prepare(`
+        SELECT COUNT(*) AS count FROM NOTIFICATIONS
+        WHERE event_id = 1 AND notification_type = 'event_schedule_changed'
+    `).get().count, 2);
+
+    for (const update of [
+        { description: 'Updated event details without changing its schedule.' },
+        {},
+    ]) {
+        await admin.patch('/api/admin/events/1')
+            .set('X-CSRF-Token', token)
+            .send(eventBody(update))
+            .expect(200);
+    }
+    assert.equal(db.prepare(`
+        SELECT COUNT(*) AS count FROM NOTIFICATIONS
+        WHERE event_id = 1 AND notification_type = 'event_schedule_changed'
+    `).get().count, 2);
+
+    await admin.put('/api/events/1')
+        .set('X-CSRF-Token', token)
+        .send(eventBody({ start_time: '11:00', end_time: '12:00', location: 'Innovation Hall', timezone: 'UTC' }))
+        .expect(200);
+    assert.equal(db.prepare(`
+        SELECT COUNT(*) AS count FROM NOTIFICATIONS
+        WHERE event_id = 1 AND notification_type = 'event_schedule_changed'
+    `).get().count, 4);
+    const notice = db.prepare(`
+        SELECT message, category, link FROM NOTIFICATIONS
+        WHERE event_id = 1 AND notification_type = 'event_schedule_changed'
+        ORDER BY notification_id LIMIT 1
+    `).get();
+    assert.match(notice.message, /2099-06-15.*2099-06-16/);
+    assert.equal(notice.category, 'event_announcements');
+    assert.equal(notice.link, '/events/1');
+    for (const student of students) {
+        assert.equal(db.prepare(`
+            SELECT COUNT(*) AS count FROM NOTIFICATIONS
+            WHERE recipient_id = (SELECT student_id FROM STUDENT WHERE email = ?)
+              AND event_id = 1 AND notification_type = 'event_schedule_changed'
+        `).get(student === students[0] ? 'schedule-one@gmail.com' : 'schedule-two@gmail.com').count, 2);
+    }
+
+    const legacyEvent = await admin.post('/api/events')
+        .set('X-CSRF-Token', token)
+        .send({
+            event_name: 'Legacy Announcement Event',
+            event_date: '2099-08-20',
+            end_date: '2099-08-20',
+            start_time: '09:00',
+            end_time: '10:00',
+            timezone: 'UTC',
+            location: 'Legacy Hall',
+            club_id: 1,
+            status: 'published',
+        })
+        .expect(201);
+    assert.equal(db.prepare(`
+        SELECT COUNT(*) AS count FROM NOTIFICATIONS
+        WHERE event_id = ? AND notification_type = 'event_announcement'
+    `).get(legacyEvent.body.event_id).count, 2);
+
+    await admin.delete('/api/events/1').set('X-CSRF-Token', token).expect(200);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM REGISTRATION WHERE event_id = 1 AND status = 'cancelled'").get().count, 2);
+    assert.equal(db.prepare(`
+        SELECT COUNT(*) AS count FROM NOTIFICATIONS
+        WHERE event_id = 1 AND notification_type = 'event_cancelled'
+    `).get().count, 2);
+});
+
 test('organizer accounts are club-scoped and receive relevant scheduling alerts', async () => {
     db.prepare('INSERT INTO CLUB (club_name) VALUES (?)').run('Robotics Club');
     db.prepare(`
@@ -748,6 +946,51 @@ test('organizer accounts are club-scoped and receive relevant scheduling alerts'
             status: 'published',
         })
         .expect(201);
+    const legacyEvent = await organizer.post('/api/events')
+        .set('X-CSRF-Token', organizerMutationToken)
+        .send({
+            event_name: 'Legacy Organizer Workshop',
+            event_date: '2099-06-16',
+            end_date: '2099-06-16',
+            start_time: '09:00',
+            end_time: '10:00',
+            timezone: 'UTC',
+            location: 'Organizer Hall',
+            club_id: 1,
+            organizer_id: created.body.admin_id,
+            status: 'published',
+        })
+        .expect(201);
+    await organizer.put(`/api/events/${legacyEvent.body.event_id}`)
+        .set('X-CSRF-Token', organizerMutationToken)
+        .send({
+            event_name: 'Updated Legacy Organizer Workshop',
+            event_date: '2099-06-17',
+            end_date: '2099-06-17',
+            start_time: '09:00',
+            end_time: '10:00',
+            timezone: 'UTC',
+            location: 'Organizer Hall',
+            club_id: 1,
+            organizer_id: created.body.admin_id,
+            status: 'published',
+        })
+        .expect(200);
+    await organizer.post('/api/events')
+        .set('X-CSRF-Token', organizerMutationToken)
+        .send({
+            event_name: 'Out of Scope Event',
+            event_date: '2099-06-17',
+            location: 'Other Hall',
+            club_id: 2,
+        })
+        .expect(403);
+    await organizer.delete('/api/events/2')
+        .set('X-CSRF-Token', organizerMutationToken)
+        .expect(403);
+    await organizer.delete(`/api/events/${legacyEvent.body.event_id}`)
+        .set('X-CSRF-Token', organizerMutationToken)
+        .expect(200);
     const notifications = await organizer.get('/api/organizer/notifications').expect(200);
     assert.ok(notifications.body.items.some(item => item.notification_type === 'scheduling_alert'));
 });

@@ -11,9 +11,9 @@ export function useEventRegistration() {
   const notify = useToast();
   const inFlight = useRef(false);
   const registrations = useQuery({
-    queryKey: ['student', 'registrations'],
-    queryFn: () => api<Registration[]>('/student/registrations'),
-    enabled: user?.role === 'student',
+    queryKey: ['student', user?.id, 'registrations'],
+    queryFn: ({ signal }) => api<Registration[]>('/student/registrations', { signal }),
+    enabled: user?.role === 'student' && Number.isSafeInteger(user.id),
   });
 
   const mutation = useMutation({
@@ -44,7 +44,7 @@ export function useEventRegistration() {
     onSuccess: async (result, event) => {
       if ('cancelled' in result) return;
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['student', 'registrations'] }),
+        queryClient.invalidateQueries({ queryKey: ['student', user?.id, 'registrations'] }),
         queryClient.invalidateQueries({ queryKey: ['public', 'events'] }),
         queryClient.invalidateQueries({ queryKey: ['public', 'event', String(event.event_id)] }),
         queryClient.invalidateQueries({ queryKey: ['notifications'] }),
@@ -64,6 +64,7 @@ export function useEventRegistration() {
   }
 
   function getRegistration(eventId: number) {
+    if (user?.role !== 'student') return undefined;
     return registrations.data
       ?.filter(item => item.event_id === eventId && ['confirmed', 'waitlisted', 'promotion_pending'].includes(item.status ?? ''))
       .sort((a, b) => b.reg_id - a.reg_id)[0];

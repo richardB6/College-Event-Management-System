@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, Navigate, useLocation } from 'react-router-dom';
 import { Bell, CalendarDays, ChevronDown, Compass, LayoutDashboard, LogOut, Menu, Moon, Settings, Shield, Sun, Users, X } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../auth/AuthContext';
-import { PageLoader, useTheme } from './ui';
+import { PageLoader, useTheme, useToast } from './ui';
 import { api } from '../lib/api';
 import { useRecentNotifications } from '../hooks/useRecentNotifications';
 
@@ -42,11 +42,12 @@ function PortalNav({ admin }: { admin: boolean }) {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
+  const notify = useToast();
   const queryClient = useQueryClient();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notificationCategory, setNotificationCategory] = useState('');
   const notificationsPath = user?.role === 'organizer' ? '/organizer/notifications' : '/student/notifications';
-  const notifications = useRecentNotifications(user?.role, true);
+  const notifications = useRecentNotifications(user?.role, user?.id, true);
   const notificationItems = (notifications.data?.items ?? [])
     .filter(item => !notificationCategory || item.category === notificationCategory)
     .slice(0, 8);
@@ -85,8 +86,12 @@ function PortalNav({ admin }: { admin: boolean }) {
     ];
 
   async function handleSignOut() {
-    await signOut();
-    setOpen(false);
+    try {
+      await signOut();
+      setOpen(false);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Sign out failed.', 'error');
+    }
   }
 
   return <>

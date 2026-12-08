@@ -10,7 +10,12 @@ import { useEventRegistration } from '../hooks/useEventRegistration';
 import { EventRegistrationButton } from '../components/EventRegistrationButton';
 
 function usePublicData<T>(path: string, key: string) {
-  return useQuery({ queryKey: ['public', key], queryFn: () => api<T>(path), staleTime: 60_000 });
+  const { user } = useAuth();
+  return useQuery({
+    queryKey: ['public', key, user?.role ?? null, user?.id ?? null],
+    queryFn: ({ signal }) => api<T>(path, { signal }),
+    staleTime: 60_000,
+  });
 }
 
 function EventCard({ event, index, action }: { event: Event; index: number; action?: ReactNode }) {
@@ -140,7 +145,7 @@ export function ClubDetailPage() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['public', `club-${clubId}`] });
       await queryClient.invalidateQueries({ queryKey: ['public', 'clubs'] });
-      await queryClient.invalidateQueries({ queryKey: ['student', 'memberships'] });
+      await queryClient.invalidateQueries({ queryKey: ['student', user?.id, 'memberships'] });
       await queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
@@ -187,7 +192,7 @@ function ClubEventSection({ title, eyebrow, events, empty }: { title: string; ey
 
 export function EventDetailPage() {
   const { eventId = '' } = useParams();
-  const event = useQuery({ queryKey: ['public', 'event', eventId], queryFn: () => api<Event>(`/public/events/${eventId}`), enabled: /^\d+$/.test(eventId) });
+  const event = useQuery({ queryKey: ['public', 'event', eventId], queryFn: ({ signal }) => api<Event>(`/public/events/${eventId}`, { signal }), enabled: /^\d+$/.test(eventId) });
   const registration = useEventRegistration();
   if (event.isLoading) return <PageLoader />;
   if (event.isError || !event.data) return <main className="public-listing"><EmptyState title="Event not found" description="This event is unavailable or has been removed." /><Link className="text-link" to="/events">Browse events</Link></main>;

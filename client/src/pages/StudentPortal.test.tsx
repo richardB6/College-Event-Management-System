@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../auth/AuthContext';
@@ -98,5 +98,78 @@ describe('student dashboard registration preview', () => {
 
     await waitFor(() => expect(submissions).toEqual([{ event_id: 1 }]));
     expect(await screen.findByRole('button', { name: 'Registered' })).toBeInTheDocument();
+  });
+
+  it('separates joined and unjoined clubs and moves clubs after membership changes', async () => {
+    const clubs = [
+      { club_id: 1, club_name: 'Coding Club', category: 'Technical', description: 'Build things together.' },
+      { club_id: 2, club_name: 'Robotics Club', category: 'Engineering', description: 'Explore robotics.' },
+    ];
+    let joinedIds = new Set([1]);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      let payload: unknown = {};
+      let status = 200;
+      if (path.endsWith('/auth/me')) {
+        payload = { user: { id: 8, role: 'student', usn: '2BU24CS008', full_name: 'Test Student' } };
+      } else if (path.endsWith('/auth/csrf')) {
+        payload = { csrfToken: 'test-token' };
+      } else if (path.endsWith('/student/profile')) {
+        payload = {
+          student_id: 8, usn: '2BU24CS008', email: 'test@gmail.com', fname: 'Test', lname: 'Student',
+          full_name: 'Test Student', year: 2, branch: 'Computer Science', department_code: 'CSE',
+          department_name: 'Computer Science', account_status: 'active', has_account: true, created_at: '2099-01-01',
+        };
+      } else if (path.endsWith('/public/events')) {
+        payload = [];
+      } else if (path.endsWith('/public/clubs')) {
+        payload = clubs;
+      } else if (path.endsWith('/student/memberships')) {
+        payload = [...joinedIds].map(club_id => ({
+          membership_id: club_id,
+          club_id,
+          club_name: clubs.find(club => club.club_id === club_id)?.club_name ?? '',
+          designation: 'member',
+          status: 'active',
+          joined_at: '2099-01-01',
+        }));
+      } else if (path.endsWith('/student/registrations')) {
+        payload = [];
+      } else if (path.endsWith('/public/config')) {
+        payload = { departments: [], academic_years: [1, 2, 3, 4] };
+      } else if (path.includes('/student/notifications')) {
+        payload = { items: [], unread: 0 };
+      } else if (path.includes('/student/clubs/2/membership')) {
+        joinedIds = new Set(init?.method === 'POST' ? [1, 2] : [1]);
+        status = 204;
+      }
+      return new Response(status === 204 ? null : JSON.stringify(payload), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }));
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <AuthProvider><ToastProvider><StudentDashboardPage /></ToastProvider></AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const myClubs = within((await screen.findByRole('heading', { name: 'My Clubs' })).closest('section')!);
+    const exploreClubs = within(screen.getByRole('heading', { name: 'Explore Clubs' }).closest('section')!);
+    expect(await myClubs.findByRole('heading', { name: 'Coding Club' })).toBeInTheDocument();
+    expect(exploreClubs.getByRole('heading', { name: 'Robotics Club' })).toBeInTheDocument();
+
+    fireEvent.click(exploreClubs.getByRole('button', { name: 'Join club' }));
+    expect(await myClubs.findByRole('heading', { name: 'Robotics Club' })).toBeInTheDocument();
+    await waitFor(() => expect(exploreClubs.queryByRole('heading', { name: 'Robotics Club' })).not.toBeInTheDocument());
+
+    const roboticsCard = myClubs.getByRole('heading', { name: 'Robotics Club' }).closest('.student-club-card') as HTMLElement;
+    fireEvent.click(within(roboticsCard).getByRole('button', { name: 'Leave club' }));
+    expect(await exploreClubs.findByRole('heading', { name: 'Robotics Club' })).toBeInTheDocument();
+    await waitFor(() => expect(myClubs.queryByRole('heading', { name: 'Robotics Club' })).not.toBeInTheDocument());
   });
 });

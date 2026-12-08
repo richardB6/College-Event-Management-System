@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../auth/AuthContext';
 import { ToastProvider } from './ui';
-import type { Event, Notification } from '../lib/types';
+import type { Event, Notification, Registration } from '../lib/types';
 import { CampusLiveTicker } from './CampusLiveTicker';
 
 const event: Event = {
@@ -37,8 +37,18 @@ function LocationMarker() {
   return <output data-testid="route-location">{useLocation().pathname}</output>;
 }
 
-function renderTicker(notifications: Notification[], events = [event]) {
+function renderTicker(notifications: Notification[], events = [event], registrations?: Registration[]) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const activeRegistrations = registrations ?? notifications
+    .filter(item => ['registration_confirmation', 'waitlist_placement', 'waitlist_promotion', 'waitlist_confirmation'].includes(item.notification_type))
+    .map(item => ({
+      reg_id: item.notification_id,
+      event_id: item.event_id ?? event.event_id,
+      event_name: event.event_name,
+      club_name: event.club_name,
+      entry_fee: 0,
+      status: 'confirmed' as const,
+    }));
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path.endsWith('/auth/me')) {
@@ -55,7 +65,7 @@ function renderTicker(notifications: Notification[], events = [event]) {
       <MemoryRouter initialEntries={['/student']}>
         <AuthProvider>
           <ToastProvider>
-            <Routes><Route path="*" element={<CampusLiveTicker events={events} />} /></Routes>
+            <Routes><Route path="*" element={<CampusLiveTicker events={events} registrations={activeRegistrations} registrationsLoaded />} /></Routes>
             <LocationMarker />
           </ToastProvider>
         </AuthProvider>
@@ -118,5 +128,14 @@ describe('Campus Live Updates ticker', () => {
 
     expect(await screen.findByRole('link', { name: 'Robotics Challenge has been cancelled.' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /You're registered for Robotics Challenge!/ })).not.toBeInTheDocument();
+  });
+
+  it('hides a historical confirmation after the active registration is cancelled', async () => {
+    renderTicker([
+      notification(5, 'registration_confirmation', "You're registered for Robotics Challenge!"),
+    ], [event], []);
+
+    expect(await screen.findByText('No new campus announcements right now. Stay tuned!')).toBeInTheDocument();
+    expect(screen.queryByText(/You're registered for Robotics Challenge!/)).not.toBeInTheDocument();
   });
 });

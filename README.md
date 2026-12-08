@@ -45,13 +45,13 @@ For frontend development with hot reload, run `npm run dev` from `client` in a s
 - Students create their own account from **Student sign in → Create your student account**. Signup creates a new student record; legacy directory rows are not automatically claimed or assigned credentials.
 - Student USNs follow `^2BU[0-9]{2}[A-Z]{2}[0-9]{3}$` by default. Configure a different regular expression with `USN_PATTERN`. Matching this format does **not** verify university enrollment.
 - Administrator signup is not public. Provision the first administrator interactively from `backend` with `npm run admin:create`.
-- Sessions are stored in SQLite and use HTTP-only, SameSite Strict cookies. State-changing API calls require a CSRF token. Student profile and registration records are restricted to the signed-in student and authorized administrators.
+- Sessions are stored in SQLite and use HTTP-only, SameSite Strict cookies. State-changing API calls require a CSRF token. Student profile and registration records are restricted to the signed-in student and authorized administrators. Signing out or changing accounts cancels pending requests and clears account-specific client data.
 
 ## Student events and updates
 
-Students can register for an event or join its waitlist from the dashboard, event listing, or event details page. Registration still uses the same server-side capacity, schedule-conflict, and waitlist rules. Students who need to sign in are returned to the selected event after login; registration is never submitted automatically.
+Students can register for an event or join its waitlist from the dashboard, event listing, or event details page. Registration still uses the same server-side capacity, schedule-conflict, and waitlist rules. Capacity cannot be reduced below occupied seats, and meaningful schedule changes notify active registrants. Students who need to sign in are returned to the selected event after login; registration is never submitted automatically.
 
-The dashboard previews up to three upcoming events and links to the full listing. Its Campus Live Updates ticker presents recent, relevant records from the existing notification center without marking them read. It shares the navigation bell's notification cache and refresh, and includes only updates scoped to the signed-in student.
+The dashboard previews up to three upcoming events and links to the full listing. Its Campus Live Updates ticker presents recent, relevant records from the existing notification center without marking them read. It suppresses registration messages that no longer match current event or registration status, while preserving notification history. Ticker and navigation notifications are scoped to the signed-in account.
 
 ## Database and migrations
 

@@ -25,6 +25,9 @@ const { createRegistrationService, getConfirmedCount } = require('./registration
 const SESSION_COOKIE = 'clubhub.sid';
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_USN_PATTERN = '^2BU\\d{2}[A-Z]{2}\\d{3}$';
+const CLUB_IMAGE_FILENAME_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|png|webp)$/;
+const CLUB_IMAGE_PATH_PATTERN = /^\/uploads\/clubs\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|png|webp)$/;
+const ORPHAN_CLUB_IMAGE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 class HttpError extends Error {
     constructor(status, message) {
@@ -203,7 +206,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         entry_fee: z.coerce.number().finite().min(0).max(100000).optional(),
     });
     const clubImagePathSchema = z.union([
-        z.string().regex(/^\/uploads\/clubs\/[a-f0-9-]+\.(?:jpg|png|webp)$/),
+        z.string().regex(CLUB_IMAGE_PATH_PATTERN),
         z.null(),
     ]).optional();
     const clubSchema = z.object({
@@ -1386,6 +1389,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         fs.mkdirSync(clubImageDirectory, { recursive: true });
         const filename = `${crypto.randomUUID()}.${extension}`;
         fs.writeFileSync(path.join(clubImageDirectory, filename), bytes, { flag: 'wx' });
+        cleanupOrphanClubImages();
         res.status(201).json({ image_path: `/uploads/clubs/${filename}` });
     }
 
@@ -1397,16 +1401,28 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         return saveClubImage(req, res, next);
     });
 
-    function removeUnusedClubImage(imagePath) {
-        if (!imagePath || !/^\/uploads\/clubs\/[a-f0-9-]+\.(?:jpg|png|webp)$/.test(imagePath)) return;
+    function removeUnusedClubImage(imagePath, now = Date.now()) {
+        if (!imagePath) return;
+        const filename = path.basename(imagePath);
+        if (!CLUB_IMAGE_FILENAME_PATTERN.test(filename) || imagePath !== `/uploads/clubs/${filename}`) return;
         const stillReferenced = db.prepare('SELECT 1 FROM CLUB WHERE logo_path = ? OR banner_path = ? LIMIT 1')
             .get(imagePath, imagePath);
         if (!stillReferenced) {
-            const filename = path.basename(imagePath);
             const filePath = path.join(clubImageDirectory, filename);
-            if (path.dirname(filePath) === clubImageDirectory && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+            if (path.dirname(filePath) !== clubImageDirectory || !fs.existsSync(filePath)) return;
+            if (now - fs.statSync(filePath).mtimeMs < ORPHAN_CLUB_IMAGE_MAX_AGE_MS) return;
+            fs.unlinkSync(filePath);
         }
     }
+
+    function cleanupOrphanClubImages(now = Date.now()) {
+        if (!fs.existsSync(clubImageDirectory)) return;
+        for (const entry of fs.readdirSync(clubImageDirectory, { withFileTypes: true })) {
+            if (!entry.isFile() || !CLUB_IMAGE_FILENAME_PATTERN.test(entry.name)) continue;
+            removeUnusedClubImage(`/uploads/clubs/${entry.name}`, now);
+        }
+    }
+    cleanupOrphanClubImages();
 
     app.get('/api/organizer/club', requireOrganizer, (req, res, next) => {
         const clubId = req.session.user.club_id;
@@ -1493,10 +1509,12 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         const result = db.prepare(`
             INSERT INTO CLUB (
                 club_name, description, category, founding_year, founder_name,
-                president_name, president_email, president_phone, mission, contact_email, contact_phone
+                president_name, president_email, president_phone, mission, contact_email, contact_phone,
+                logo_path, banner_path
             ) VALUES (
                 @club_name, @description, @category, @founding_year, @founder_name,
-                @president_name, @president_email, @president_phone, @mission, @contact_email, @contact_phone
+                @president_name, @president_email, @president_phone, @mission, @contact_email, @contact_phone,
+                @logo_path, @banner_path
             )
         `).run(values);
         audit(req.session.user, 'admin.club.create', 'club', result.lastInsertRowid);
@@ -1511,7 +1529,8 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
                 founding_year = @founding_year, founder_name = @founder_name,
                 president_name = @president_name, president_email = @president_email,
                 president_phone = @president_phone, mission = @mission,
-                contact_email = @contact_email, contact_phone = @contact_phone
+                contact_email = @contact_email, contact_phone = @contact_phone,
+                logo_path = @logo_path, banner_path = @banner_path
             WHERE club_id = @club_id
         `).run({ ...values, club_id: Number(req.params.id) });
         if (!result.changes) throw new HttpError(404, 'Club not found.');
@@ -1585,9 +1604,67 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         }
     }
 
-    function saveEvent(eventId, event) {
+    function eventScheduleChanged(previous, next) {
+        const previousSchedule = {
+            event_date: previous.event_date,
+            end_date: previous.end_date || previous.event_date,
+            start_time: previous.start_time || '09:00',
+            end_time: previous.end_time || '10:00',
+            timezone: previous.timezone || 'Asia/Kolkata',
+            location: previous.location,
+        };
+        const nextSchedule = {
+            event_date: next.event_date,
+            end_date: next.end_date || next.event_date,
+            start_time: next.start_time || '09:00',
+            end_time: next.end_time || '10:00',
+            timezone: next.timezone || 'Asia/Kolkata',
+            location: next.location,
+        };
+        return Object.keys(previousSchedule).some(key => previousSchedule[key] !== nextSchedule[key]);
+    }
+
+    function eventScheduleSummary(event) {
+        const endDate = event.end_date || event.event_date;
+        const endDateLabel = endDate === event.event_date ? '' : ` through ${endDate}`;
+        return `${event.event_date}${endDateLabel}, ${event.start_time || '09:00'}–${event.end_time || '10:00'} ${event.timezone || 'Asia/Kolkata'} at ${event.location}`;
+    }
+
+    function notifyEventScheduleChange(eventId, previous, event) {
+        if (previous.status !== 'published' || event.status !== 'published' || !eventScheduleChanged(previous, event)) return;
+        const registrations = db.prepare(`
+            SELECT DISTINCT r.student_id
+            FROM REGISTRATION r
+            JOIN STUDENT s ON s.student_id = r.student_id
+            WHERE r.event_id = ? AND r.status IN ('confirmed', 'waitlisted', 'promotion_pending')
+              AND s.account_status = 'active' AND s.password_hash IS NOT NULL
+        `).all(eventId);
+        const changeId = crypto.randomUUID();
+        const message = `Schedule update for ${event.event_name}: ${eventScheduleSummary(previous)} → ${eventScheduleSummary(event)}.`;
+        for (const registration of registrations) {
+            createNotification(db, {
+                recipientRole: 'student',
+                recipientId: registration.student_id,
+                type: 'event_schedule_changed',
+                category: 'event_announcements',
+                message,
+                eventId,
+                link: `/events/${eventId}`,
+                dedupeKey: `event-schedule:${eventId}:${changeId}:${registration.student_id}`,
+            });
+        }
+    }
+
+    function saveEvent(eventId, event, previous = null) {
         const save = db.transaction(() => {
             if (eventId) {
+                const confirmedCount = db.prepare(`
+                    SELECT COUNT(*) AS count FROM REGISTRATION
+                    WHERE event_id = ? AND status IN ('confirmed', 'promotion_pending')
+                `).get(eventId).count;
+                if (event.capacity < confirmedCount) {
+                    throw new HttpError(400, 'Capacity cannot be lower than the number of confirmed registrations.');
+                }
                 db.prepare(`
                     UPDATE EVENT SET event_name = ?, event_date = ?, end_date = ?, start_time = ?,
                         end_time = ?, timezone = ?, location = ?, club_id = ?, description = ?,
@@ -1600,6 +1677,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
                     event.category, event.organizer, event.entry_fee, event.capacity, event.registration_opens_at,
                     event.registration_closes_at, event.status, eventId,
                 );
+                if (previous) notifyEventScheduleChange(eventId, previous, event);
             } else {
                 const result = db.prepare(`
                     INSERT INTO EVENT
@@ -1641,7 +1719,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         const body = normalizeEvent(req.body, existing);
         if (!db.prepare('SELECT club_id FROM CLUB WHERE club_id = ?').get(body.club_id)) throw new HttpError(400, 'Select an existing club.');
         assertCanManageClub(req.session.user, body.club_id);
-        saveEvent(Number(req.params.id), body);
+        saveEvent(Number(req.params.id), body, existing);
         processOpenEventAnnouncements();
         audit(req.session.user, 'admin.event.update', 'event', req.params.id, JSON.stringify({
             status: body.status,
@@ -1650,13 +1728,10 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         }));
         res.json({ message: 'Event updated.' });
     }));
-    app.delete('/api/admin/events/:id', ...eventManagerMutation((req, res) => {
-        const eventId = Number(req.params.id);
-        const event = db.prepare('SELECT event_name, status, club_id FROM EVENT WHERE event_id = ?').get(eventId);
-        if (!event) throw new HttpError(404, 'Event not found.');
-        assertCanManageClub(req.session.user, event.club_id);
+    function cancelEvent(eventId, event) {
         if (event.status === 'draft') {
-            db.prepare('UPDATE EVENT SET status = ? WHERE event_id = ?').run('cancelled', eventId);
+            const result = db.prepare('UPDATE EVENT SET status = ? WHERE event_id = ?').run('cancelled', eventId);
+            if (!result.changes) throw new HttpError(404, 'Event not found.');
         } else if (event.status === 'published') {
             const cancel = db.transaction(() => {
                 db.prepare('UPDATE EVENT SET status = ? WHERE event_id = ?').run('cancelled', eventId);
@@ -1690,6 +1765,14 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         } else {
             throw new HttpError(409, 'Completed or cancelled events cannot be deleted.');
         }
+    }
+
+    app.delete('/api/admin/events/:id', ...eventManagerMutation((req, res) => {
+        const eventId = Number(req.params.id);
+        const event = db.prepare('SELECT event_name, status, club_id FROM EVENT WHERE event_id = ?').get(eventId);
+        if (!event) throw new HttpError(404, 'Event not found.');
+        assertCanManageClub(req.session.user, event.club_id);
+        cancelEvent(eventId, event);
         audit(req.session.user, 'admin.event.cancel', 'event', eventId);
         res.status(204).end();
     }));
@@ -1700,35 +1783,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         if (!event) throw new HttpError(404, 'Event not found.');
         assertCanManageClub(req.session.user, event.club_id);
         if (body.status === 'cancelled') {
-            const cancel = db.transaction(() => {
-                db.prepare('UPDATE EVENT SET status = ? WHERE event_id = ?').run(body.status, eventId);
-                const active = db.prepare(`
-                    SELECT reg_id, student_id, status FROM REGISTRATION
-                    WHERE event_id = ? AND status IN ('confirmed', 'waitlisted', 'promotion_pending')
-                `).all(eventId);
-                db.prepare(`
-                    UPDATE REGISTRATION SET status = 'cancelled', waitlist_position = NULL,
-                        promotion_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
-                    WHERE event_id = ? AND status IN ('confirmed', 'waitlisted', 'promotion_pending')
-                `).run(eventId);
-                for (const registration of active) {
-                    if (registration.status !== 'confirmed') {
-                        db.prepare(`
-                            INSERT INTO WAITLIST_HISTORY (registration_id, student_id, event_id, action)
-                            VALUES (?, ?, ?, 'cancelled')
-                        `).run(registration.reg_id, registration.student_id, eventId);
-                    }
-                    createNotification(db, {
-                        recipientRole: 'student',
-                        recipientId: registration.student_id,
-                        type: 'event_cancelled',
-                        message: `${event.event_name} has been cancelled by its organizer.`,
-                        eventId,
-                        dedupeKey: `event-cancelled:${eventId}:${registration.student_id}`,
-                    });
-                }
-            });
-            cancel.immediate();
+            cancelEvent(eventId, event);
         } else {
             const updated = db.prepare('UPDATE EVENT SET status = ? WHERE event_id = ?').run(body.status, eventId);
             if (!updated.changes) throw new HttpError(404, 'Event not found.');
@@ -1787,47 +1842,117 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         audit(req.session.user, 'admin.student.delete', 'student', req.params.id);
         res.json({ message: 'Student deleted' });
     }));
+    const legacyClubDefaults = {
+        description: 'No description provided.',
+        category: 'Other',
+        founding_year: null,
+        founder_name: '',
+        president_name: 'Club President',
+        president_email: 'club@example.com',
+        president_phone: '00000',
+        mission: '',
+        contact_email: '',
+        contact_phone: '',
+        logo_path: null,
+        banner_path: null,
+    };
+    const definedClubValues = values => Object.fromEntries(
+        Object.entries(values).filter(([, value]) => value !== undefined),
+    );
     app.post('/api/clubs', ...adminMutation((req, res) => {
-        const body = validate(clubSchema, req.body);
-        const result = db.prepare('INSERT INTO CLUB (club_name) VALUES (?)').run(body.club_name);
+        const values = validate(clubSchema.partial().extend({ club_name: clubSchema.shape.club_name }), req.body);
+        const body = normalizeClub({ ...legacyClubDefaults, ...definedClubValues(values) });
+        const result = db.prepare(`
+            INSERT INTO CLUB (
+                club_name, description, category, founding_year, founder_name,
+                president_name, president_email, president_phone, mission, contact_email, contact_phone,
+                logo_path, banner_path
+            ) VALUES (
+                @club_name, @description, @category, @founding_year, @founder_name,
+                @president_name, @president_email, @president_phone, @mission, @contact_email, @contact_phone,
+                @logo_path, @banner_path
+            )
+        `).run(body);
         audit(req.session.user, 'admin.club.create', 'club', result.lastInsertRowid);
         res.status(201).json({ message: 'Club added', club_id: Number(result.lastInsertRowid) });
     }));
     app.put('/api/clubs/:id', ...adminMutation((req, res) => {
-        const body = validate(clubSchema, req.body);
-        const result = db.prepare('UPDATE CLUB SET club_name = ? WHERE club_id = ?').run(body.club_name, req.params.id);
+        const existing = db.prepare('SELECT * FROM CLUB WHERE club_id = ?').get(req.params.id);
+        if (!existing) throw new HttpError(404, 'Club not found.');
+        const values = validate(clubSchema.partial().extend({ club_name: clubSchema.shape.club_name }), req.body);
+        const body = normalizeClub({
+            ...legacyClubDefaults,
+            ...existing,
+            description: existing.description || legacyClubDefaults.description,
+            founder_name: existing.founder_name || '',
+            president_name: existing.president_name || legacyClubDefaults.president_name,
+            president_email: existing.president_email || legacyClubDefaults.president_email,
+            president_phone: existing.president_phone || legacyClubDefaults.president_phone,
+            contact_email: existing.contact_email || '',
+            contact_phone: existing.contact_phone || '',
+            ...definedClubValues(values),
+        });
+        const result = db.prepare(`
+            UPDATE CLUB SET club_name = @club_name, description = @description, category = @category,
+                founding_year = @founding_year, founder_name = @founder_name,
+                president_name = @president_name, president_email = @president_email,
+                president_phone = @president_phone, mission = @mission,
+                contact_email = @contact_email, contact_phone = @contact_phone,
+                logo_path = @logo_path, banner_path = @banner_path
+            WHERE club_id = @club_id
+        `).run({ ...body, club_id: Number(req.params.id) });
         if (!result.changes) throw new HttpError(404, 'Club not found.');
+        if (existing.logo_path !== body.logo_path) removeUnusedClubImage(existing.logo_path);
+        if (existing.banner_path !== body.banner_path) removeUnusedClubImage(existing.banner_path);
         audit(req.session.user, 'admin.club.update', 'club', req.params.id);
         res.json({ message: 'Club updated' });
     }));
     app.delete('/api/clubs/:id', ...adminMutation((req, res) => {
         const eventCount = db.prepare('SELECT COUNT(*) AS count FROM EVENT WHERE club_id = ?').get(req.params.id).count;
         if (eventCount) throw new HttpError(409, 'Move or delete this club’s events before deleting the club.');
+        const club = db.prepare('SELECT logo_path, banner_path FROM CLUB WHERE club_id = ?').get(req.params.id);
+        if (!club) throw new HttpError(404, 'Club not found.');
         const result = db.prepare('DELETE FROM CLUB WHERE club_id = ?').run(req.params.id);
         if (!result.changes) throw new HttpError(404, 'Club not found.');
+        removeUnusedClubImage(club.logo_path);
+        removeUnusedClubImage(club.banner_path);
         audit(req.session.user, 'admin.club.delete', 'club', req.params.id);
         res.json({ message: 'Club deleted' });
     }));
-    app.post('/api/events', ...adminMutation((req, res) => {
+    app.post('/api/events', ...eventManagerMutation((req, res) => {
         const body = normalizeEvent(req.body);
         if (!db.prepare('SELECT club_id FROM CLUB WHERE club_id = ?').get(body.club_id)) throw new HttpError(400, 'Select an existing club.');
+        assertCanManageClub(req.session.user, body.club_id);
         const eventId = saveEvent(null, body);
+        processOpenEventAnnouncements();
         audit(req.session.user, 'admin.event.create', 'event', eventId);
         res.status(201).json({ message: 'Event added', event_id: eventId });
     }));
-    app.put('/api/events/:id', ...adminMutation((req, res) => {
+    app.put('/api/events/:id', ...eventManagerMutation((req, res) => {
         const existing = db.prepare('SELECT * FROM EVENT WHERE event_id = ?').get(req.params.id);
         if (!existing) throw new HttpError(404, 'Event not found.');
         const body = normalizeEvent(req.body, existing);
         if (!db.prepare('SELECT club_id FROM CLUB WHERE club_id = ?').get(body.club_id)) throw new HttpError(400, 'Select an existing club.');
-        saveEvent(Number(req.params.id), body);
+        assertCanManageClub(req.session.user, existing.club_id);
+        assertCanManageClub(req.session.user, body.club_id);
+        saveEvent(Number(req.params.id), body, existing);
+        processOpenEventAnnouncements();
         audit(req.session.user, 'admin.event.update', 'event', req.params.id);
         res.json({ message: 'Event updated' });
     }));
-    app.delete('/api/events/:id', ...adminMutation((req, res) => {
+    app.delete('/api/events/:id', ...eventManagerMutation((req, res) => {
         const eventId = Number(req.params.id);
-        const result = db.prepare("UPDATE EVENT SET status = 'cancelled' WHERE event_id = ? AND status IN ('draft', 'published')").run(eventId);
-        if (!result.changes) throw new HttpError(404, 'Event not found or cannot be cancelled.');
+        const event = db.prepare('SELECT event_name, status, club_id FROM EVENT WHERE event_id = ?').get(eventId);
+        if (!event) throw new HttpError(404, 'Event not found or cannot be cancelled.');
+        assertCanManageClub(req.session.user, event.club_id);
+        try {
+            cancelEvent(eventId, event);
+        } catch (error) {
+            if (error instanceof HttpError && error.status === 409) {
+                throw new HttpError(404, 'Event not found or cannot be cancelled.');
+            }
+            throw error;
+        }
         audit(req.session.user, 'admin.event.cancel', 'event', eventId);
         res.json({ message: 'Event cancelled' });
     }));
@@ -1916,6 +2041,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         sessionStore,
         processExpiredPromotions: () => registrationService.processExpiredPromotions(),
         processDueNotifications: () => {
+            cleanupOrphanClubImages();
             processOpenEventAnnouncements();
             processDueEventReminders();
         },

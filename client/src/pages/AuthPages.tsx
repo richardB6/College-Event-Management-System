@@ -122,7 +122,7 @@ export function StudentRegisterPage() {
   const notify = useToast();
   const patternQuery = useQuery({
     queryKey: ['public-config'],
-    queryFn: () => api<{ usn_pattern: string; academic_years: number[]; departments: Department[] }>('/public/config'),
+    queryFn: ({ signal }) => api<{ usn_pattern: string; academic_years: number[]; departments: Department[] }>('/public/config', { signal }),
     staleTime: Infinity,
   });
   const pattern = patternQuery.data?.usn_pattern ?? '^2BU\\d{2}[A-Z]{2}\\d{3}$';

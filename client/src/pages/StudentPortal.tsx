@@ -22,14 +22,53 @@ const profileSchema = z.object({
 type ProfileValues = z.infer<typeof profileSchema>;
 type ProfileInput = z.input<typeof profileSchema>;
 
-function usePortalQueries() {
-  const profile = useQuery({ queryKey: ['student', 'profile'], queryFn: () => api<Student>('/student/profile') });
-  const events = useQuery({ queryKey: ['public', 'events'], queryFn: () => api<Event[]>('/public/events'), refetchInterval: 60_000 });
-  const clubs = useQuery({ queryKey: ['public', 'clubs'], queryFn: () => api<Club[]>('/public/clubs') });
-  const memberships = useQuery({ queryKey: ['student', 'memberships'], queryFn: () => api<ClubMembership[]>('/student/memberships') });
+function StudentClubCard({
+  club,
+  joined,
+  disabled,
+  onToggle,
+}: {
+  club: Club;
+  joined: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  return <Card className="student-club-card">
+    <Link className="student-club-identity" to={`/clubs/${club.club_id}`}>
+      {club.logo_path
+        ? <img src={club.logo_path} alt="" />
+        : <span aria-hidden="true">{club.club_name.trim().charAt(0).toUpperCase()}</span>}
+      <div><Badge>{club.category || 'Campus club'}</Badge><h3>{club.club_name}</h3></div>
+    </Link>
+    {!joined && <p>{club.description || 'Explore this campus community and its upcoming activities.'}</p>}
+    <div className="student-club-actions">
+      <Link className="text-link" to={`/clubs/${club.club_id}`}>Club details <ArrowRight size={14} /></Link>
+      <Button variant={joined ? 'secondary' : 'primary'} disabled={disabled} onClick={onToggle}>
+        {joined ? 'Leave club' : 'Join club'}
+      </Button>
+    </div>
+  </Card>;
+}
+
+function usePortalQueries(userId: number | undefined) {
+  const profile = useQuery({
+    queryKey: ['student', userId, 'profile'],
+    queryFn: ({ signal }) => api<Student>('/student/profile', { signal }),
+    enabled: Number.isSafeInteger(userId),
+  });
+  const events = useQuery({ queryKey: ['public', 'events'], queryFn: ({ signal }) => api<Event[]>('/public/events', { signal }), refetchInterval: 60_000 });
+  const clubs = useQuery({
+    queryKey: ['public', 'clubs', userId],
+    queryFn: ({ signal }) => api<Club[]>('/public/clubs', { signal }),
+  });
+  const memberships = useQuery({
+    queryKey: ['student', userId, 'memberships'],
+    queryFn: ({ signal }) => api<ClubMembership[]>('/student/memberships', { signal }),
+    enabled: Number.isSafeInteger(userId),
+  });
   const config = useQuery({
     queryKey: ['public-config'],
-    queryFn: () => api<{ departments: Department[]; academic_years: number[] }>('/public/config'),
+    queryFn: ({ signal }) => api<{ departments: Department[]; academic_years: number[] }>('/public/config', { signal }),
     staleTime: Infinity,
   });
   return { profile, events, clubs, memberships, config };
@@ -37,7 +76,7 @@ function usePortalQueries() {
 
 export function StudentDashboardPage() {
   const { user } = useAuth();
-  const { profile, events, clubs, memberships, config } = usePortalQueries();
+  const { profile, events, clubs, memberships, config } = usePortalQueries(user?.id);
   const queryClient = useQueryClient();
   const eventRegistration = useEventRegistration();
   const registrations = eventRegistration.registrations;
@@ -53,7 +92,7 @@ export function StudentDashboardPage() {
   const confirmPromotion = useMutation({
     mutationFn: (registrationId: number) => api(`/student/registrations/${registrationId}/confirm`, { method: 'POST' }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['student', 'registrations'] });
+      await queryClient.invalidateQueries({ queryKey: ['student', user?.id, 'registrations'] });
       notify('Your place is confirmed.');
     },
     onError: error => notify(error instanceof Error ? error.message : 'Could not confirm your place.', 'error'),
@@ -64,7 +103,7 @@ export function StudentDashboardPage() {
       { method: joined ? 'DELETE' : 'POST' },
     ),
     onSuccess: async (_result, variables) => {
-      await queryClient.invalidateQueries({ queryKey: ['student', 'memberships'] });
+      await queryClient.invalidateQueries({ queryKey: ['student', user?.id, 'memberships'] });
       await queryClient.invalidateQueries({ queryKey: ['notifications'] });
       notify(variables.joined ? 'You left the club.' : 'You joined the club.');
     },
@@ -73,7 +112,7 @@ export function StudentDashboardPage() {
   const cancelMutation = useMutation({
     mutationFn: (registrationId: number) => api<void>(`/student/registrations/${registrationId}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['student', 'registrations'] });
+      await queryClient.invalidateQueries({ queryKey: ['student', user?.id, 'registrations'] });
       notify('Registration cancelled.');
     },
     onError: error => notify(error instanceof Error ? error.message : 'Cancellation failed.', 'error'),
@@ -81,7 +120,7 @@ export function StudentDashboardPage() {
   const profileMutation = useMutation({
     mutationFn: (values: ProfileValues) => api<Student>('/student/profile', { method: 'PATCH', body: JSON.stringify(values) }),
     onSuccess: async student => {
-      queryClient.setQueryData(['student', 'profile'], student);
+      queryClient.setQueryData(['student', user?.id, 'profile'], student);
       queryClient.setQueryData(['auth'], { user: { id: student.student_id, role: 'student', usn: student.usn, email: student.email, full_name: student.full_name } });
       await queryClient.invalidateQueries({ queryKey: ['auth'] });
       notify('Your profile has been updated.');
@@ -89,6 +128,11 @@ export function StudentDashboardPage() {
     },
     onError: error => notify(error instanceof Error ? error.message : 'Profile update failed.', 'error'),
   });
+  const activeClubIds = new Set((memberships.data ?? [])
+    .filter(item => item.status === 'active')
+    .map(item => item.club_id));
+  const myClubs = (clubs.data ?? []).filter(club => activeClubIds.has(club.club_id));
+  const exploreClubs = (clubs.data ?? []).filter(club => !activeClubIds.has(club.club_id));
 
   function openProfile() {
     if (!profile.data) return;
@@ -107,7 +151,11 @@ export function StudentDashboardPage() {
       <Button variant="secondary" onClick={openProfile}><Pencil size={15} /> Edit profile</Button>
     </header>
 
-    <CampusLiveTicker events={events.data ?? []} />
+    <CampusLiveTicker
+      events={events.data ?? []}
+      registrations={registrations.data ?? []}
+      registrationsLoaded={!registrations.isLoading && !registrations.isError}
+    />
 
     <section className="student-overview-grid">
       <Card className="student-profile-card">
@@ -119,11 +167,32 @@ export function StudentDashboardPage() {
     </section>
 
     <section className="portal-section">
-      <div className="section-heading"><div><span className="eyebrow">CAMPUS COMMUNITIES</span><h2>Club memberships</h2><p>Join clubs that match your interests, or leave whenever you like.</p></div></div>
-      {memberships.isError ? <Card><EmptyState title="Memberships unavailable" description="Club actions are disabled until your membership status can be loaded." /></Card> : clubs.data?.length ? <div className="event-grid">{clubs.data.map(club => {
-        const membership = memberships.data?.find(item => item.club_id === club.club_id && item.status === 'active');
-        return <Card className="student-summary-card" key={club.club_id}><span className="eyebrow">CAMPUS CLUB</span><h3>{club.club_name}</h3><Button variant={membership ? 'secondary' : 'primary'} disabled={membershipMutation.isPending || memberships.isLoading || memberships.isError} onClick={() => membershipMutation.mutate({ clubId: club.club_id, joined: Boolean(membership) })}>{membership ? 'Leave club' : 'Join club'}</Button></Card>;
-      })}</div> : <Card><EmptyState title="No clubs are listed" description="New campus communities will appear here." /></Card>}
+      <div className="section-heading"><div><span className="eyebrow">CAMPUS COMMUNITIES</span><h2>My Clubs</h2><p>Communities you have joined.</p></div></div>
+      {memberships.isError ? <Card><EmptyState title="Memberships unavailable" description="Your joined clubs could not be loaded. Please try again." /></Card>
+        : memberships.isLoading ? <Card><p>Loading your club memberships…</p></Card>
+          : myClubs.length ? <div className="event-grid">{myClubs.map(club => <StudentClubCard
+            key={club.club_id}
+            club={club}
+            joined
+            disabled={membershipMutation.isPending}
+            onToggle={() => membershipMutation.mutate({ clubId: club.club_id, joined: true })}
+          />)}</div>
+            : <Card><EmptyState title="You haven't joined any clubs yet" description="Explore campus communities below to find your people." /></Card>}
+    </section>
+
+    <section className="portal-section">
+      <div className="section-heading"><div><span className="eyebrow">FIND YOUR PEOPLE</span><h2>Explore Clubs</h2><p>Discover communities that you haven't joined yet.</p></div><Link className="text-link" to="/clubs">All clubs <ArrowRight size={15} /></Link></div>
+      {memberships.isError ? <Card><EmptyState title="Memberships unavailable" description="We can't determine which clubs you have joined. Please try again before joining another club." /></Card>
+        : clubs.isError ? <Card><EmptyState title="Clubs unavailable" description="Campus clubs could not be loaded. Please try again." /></Card>
+        : clubs.isLoading || memberships.isLoading ? <Card><p>Loading campus clubs…</p></Card>
+          : exploreClubs.length ? <div className="event-grid">{exploreClubs.map(club => <StudentClubCard
+            key={club.club_id}
+            club={club}
+            joined={false}
+            disabled={membershipMutation.isPending || memberships.isError}
+            onToggle={() => membershipMutation.mutate({ clubId: club.club_id, joined: false })}
+          />)}</div>
+            : <Card><EmptyState title={clubs.data?.length ? "You're part of every club" : 'No clubs are listed'} description={clubs.data?.length ? 'You have joined all current campus clubs.' : 'New campus communities will appear here.'} /></Card>}
     </section>
 
     <section className="portal-section">
@@ -188,8 +257,8 @@ export function NotificationCenterPage() {
   const params = new URLSearchParams({ page: String(page), limit: '20' });
   if (category) params.set('category', category);
   const notifications = useQuery({
-    queryKey: ['notifications', 'history', user?.role, page, category],
-    queryFn: () => api<{ items: Notification[]; page: number; limit: number; total: number; unread: number }>(`${prefix}/notifications?${params}`),
+    queryKey: ['notifications', 'history', user?.role, user?.id, page, category],
+    queryFn: ({ signal }) => api<{ items: Notification[]; page: number; limit: number; total: number; unread: number }>(`${prefix}/notifications?${params}`, { signal }),
   });
   const markRead = useMutation({
     mutationFn: (id: number) => api<void>(`${prefix}/notifications/${id}/read`, { method: 'PATCH' }),

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BellRing, Pause, Play } from 'lucide-react';
 import { useRecentNotifications } from '../hooks/useRecentNotifications';
-import type { Event, Notification } from '../lib/types';
+import type { Event, Notification, Registration } from '../lib/types';
 import { useAuth } from '../auth/AuthContext';
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
@@ -30,7 +30,13 @@ function priority(item: Notification) {
   return 5;
 }
 
-function keepNotification(item: Notification, event: Event | undefined, now: number) {
+function keepNotification(
+  item: Notification,
+  event: Event | undefined,
+  activeRegistrationEventIds: Set<number>,
+  registrationsLoaded: boolean,
+  now: number,
+) {
   const created = notificationTime(item.created_at);
   if (created === null) return false;
   const recent = now - created <= WEEK && created <= now + 60_000;
@@ -44,6 +50,7 @@ function keepNotification(item: Notification, event: Event | undefined, now: num
   if (['event_cancelled', 'event_schedule_changed', 'scheduling_alert'].includes(item.notification_type)) return recent;
   if (item.notification_type === 'club_joined') return recent;
   if (['registration_confirmation', 'waitlist_placement', 'waitlist_promotion', 'waitlist_confirmation'].includes(item.notification_type)) {
+    if (!registrationsLoaded || !item.event_id || !activeRegistrationEventIds.has(item.event_id)) return false;
     if (event && ['cancelled', 'completed', 'ongoing'].includes(event.lifecycle_status)) return false;
     return recent;
   }
@@ -60,16 +67,33 @@ function TickerItem({ item, event, duplicate = false }: { item: Notification; ev
     : <span className="campus-ticker-item">{content}</span>;
 }
 
-export function CampusLiveTicker({ events }: { events: Event[] }) {
+export function CampusLiveTicker({
+  events,
+  registrations = [],
+  registrationsLoaded = false,
+}: {
+  events: Event[];
+  registrations?: Registration[];
+  registrationsLoaded?: boolean;
+}) {
   const { user } = useAuth();
-  const notifications = useRecentNotifications(user?.role);
+  const notifications = useRecentNotifications(user?.role, user?.id);
   const [paused, setPaused] = useState(false);
   const announcements = useMemo(() => {
     const now = Date.now();
     const eventById = new Map(events.map(event => [event.event_id, event]));
+    const activeRegistrationEventIds = new Set(registrations
+      .filter(registration => ['confirmed', 'waitlisted', 'promotion_pending'].includes(registration.status ?? ''))
+      .map(registration => registration.event_id));
     const unique = new Map<number, Notification>();
     for (const item of notifications.data?.items ?? []) {
-      if (!unique.has(item.notification_id) && keepNotification(item, item.event_id ? eventById.get(item.event_id) : undefined, now)) {
+      if (!unique.has(item.notification_id) && keepNotification(
+        item,
+        item.event_id ? eventById.get(item.event_id) : undefined,
+        activeRegistrationEventIds,
+        registrationsLoaded,
+        now,
+      )) {
         unique.set(item.notification_id, item);
       }
     }
@@ -77,7 +101,7 @@ export function CampusLiveTicker({ events }: { events: Event[] }) {
       .sort((first, second) => priority(first) - priority(second)
         || (notificationTime(second.created_at) ?? 0) - (notificationTime(first.created_at) ?? 0))
       .slice(0, 6);
-  }, [events, notifications.data?.items]);
+  }, [events, notifications.data?.items, registrations, registrationsLoaded]);
   const animated = announcements.length > 1;
   const eventById = new Map(events.map(event => [event.event_id, event]));
 
