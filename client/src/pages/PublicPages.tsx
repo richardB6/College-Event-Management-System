@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, Compass, Mail, MapPin, Phone, Sparkles, UserPlus } from 'lucide-react';
+import { ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Compass, Mail, MapPin, Phone, Sparkles, UserPlus, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../lib/api';
-import type { Club, Event } from '../lib/types';
+import type { Club, Event, GalleryAlbum, GalleryImage } from '../lib/types';
 import { Badge, Button, EmptyState, PageLoader } from '../components/ui';
 import { useAuth } from '../auth/AuthContext';
 import { useEventRegistration } from '../hooks/useEventRegistration';
@@ -135,6 +135,45 @@ export function ClubsPage() {
   </main>;
 }
 
+function PublicGallery({ clubId, eventId }: { clubId?: number; eventId?: number }) {
+  const albums = useQuery({
+    queryKey: ['gallery', clubId ? `club-${clubId}` : `event-${eventId}`],
+    queryFn: ({ signal }) => api<GalleryAlbum[]>(clubId ? `/public/clubs/${clubId}/albums` : `/public/events/${eventId}/albums`, { signal }),
+  });
+  const [selected, setSelected] = useState<GalleryAlbum | null>(null);
+  const detail = useQuery({
+    queryKey: ['gallery', 'album', selected?.album_id],
+    queryFn: ({ signal }) => api<{ album: GalleryAlbum; images: GalleryImage[] }>(`/public/albums/${selected?.album_id}`, { signal }),
+    enabled: Boolean(selected),
+  });
+  const [imageIndex, setImageIndex] = useState(0);
+  function openAlbum(album: GalleryAlbum) { setSelected(album); setImageIndex(0); }
+  function closePreview() { setSelected(null); }
+  const images = detail.data?.images ?? [];
+  return <section className="club-profile-section">
+    <div className="section-heading"><div><span className="eyebrow">PHOTO STORIES</span><h2>Gallery</h2></div></div>
+    {albums.isLoading ? <PageLoader /> : albums.isError ? <EmptyState title="Gallery unavailable" description="The photo albums could not be loaded." /> : albums.data?.length ? <div className="club-events-grid gallery-grid">
+      {albums.data.map(album => <button type="button" className="club-event-card gallery-card" key={album.album_id} onClick={() => openAlbum(album)}>
+        {album.cover_path ? <img className="gallery-cover" src={album.cover_path} alt="" loading="lazy" /> : <div className="gallery-cover gallery-cover-empty">No cover image</div>}
+        <h3>{album.title}</h3><p>{album.description || 'Club photo album'}</p>
+        <div className="club-event-meta"><span>{album.event_date || 'Club activity'}</span><span>{album.image_count} photos</span></div>
+      </button>)}
+    </div> : <EmptyState title="No photo albums yet" description="Published club photographs will appear here." />}
+    {selected && <div className="gallery-modal" role="dialog" aria-modal="true" onKeyDown={event => {
+      if (event.key === 'Escape') closePreview();
+      if (event.key === 'ArrowLeft' && images.length) setImageIndex(index => (index - 1 + images.length) % images.length);
+      if (event.key === 'ArrowRight' && images.length) setImageIndex(index => (index + 1) % images.length);
+    }} tabIndex={-1}>
+      <button type="button" className="gallery-close" onClick={closePreview} aria-label="Close gallery"><X /></button>
+      {images.length ? <>
+        <button type="button" className="gallery-nav gallery-prev" onClick={() => setImageIndex(index => (index - 1 + images.length) % images.length)} aria-label="Previous image"><ChevronLeft /></button>
+        <figure><img src={images[imageIndex]?.image_path} alt={images[imageIndex]?.caption || selected.title} /><figcaption>{images[imageIndex]?.caption || `${imageIndex + 1} / ${images.length}`}</figcaption></figure>
+        <button type="button" className="gallery-nav gallery-next" onClick={() => setImageIndex(index => (index + 1) % images.length)} aria-label="Next image"><ChevronRight /></button>
+      </> : <EmptyState title="Album has no photographs" description="This album is published but has no images yet." />}
+    </div>}
+  </section>;
+}
+
 export function ClubDetailPage() {
   const { clubId } = useParams();
   const club = usePublicData<Club>(`/public/clubs/${clubId}`, `club-${clubId}`);
@@ -175,6 +214,7 @@ export function ClubDetailPage() {
     <ClubEventSection title="Upcoming events" eyebrow="WHAT'S NEXT" events={upcoming} empty="This club has no upcoming events right now." />
     <ClubEventSection title="Happening now" eyebrow="ONGOING" events={ongoing} empty="No events are currently in progress." />
     <ClubEventSection title="Past events" eyebrow="FROM THE ARCHIVE" events={past} empty="This club hasn't organized any events yet." />
+    <PublicGallery clubId={club.data.club_id} />
   </main>;
 }
 
@@ -197,7 +237,7 @@ export function EventDetailPage() {
   if (event.isLoading) return <PageLoader />;
   if (event.isError || !event.data) return <main className="public-listing"><EmptyState title="Event not found" description="This event is unavailable or has been removed." /><Link className="text-link" to="/events">Browse events</Link></main>;
   const item = event.data;
-  return <main className="public-listing event-detail-page"><Link className="back-link" to="/events">← All events</Link><section className="club-event-card event-detail-card"><Badge>{item.lifecycle_status.replaceAll('_', ' ')}</Badge><span className="eyebrow">{item.club_name}</span><h1>{item.event_name}</h1><p>{item.description || 'No event description provided.'}</p><p><CalendarDays size={15} /> {item.event_date} · {item.start_time}–{item.end_time}</p><p><MapPin size={15} /> {item.location}</p><p>{item.entry_fee === 0 ? 'Free entry' : `Registration fee: ₹${item.entry_fee.toFixed(2)}`}</p><p>{item.lifecycle_status === 'full' ? `${item.waitlist_count} students waitlisted; join the waitlist to be considered.` : item.lifecycle_status === 'registration_open' ? `${item.available_slots} seats available` : item.lifecycle_status === 'published' && item.registration_opens_at ? `Registration opens ${item.registration_opens_at.replace('T', ' ')}` : 'Registration is not open.'}</p><EventRegistrationButton event={item} registration={registration.getRegistration(item.event_id)} isPending={registration.pendingEventId === item.event_id} isAnyPending={registration.isPending} isStatusLoading={registration.registrations.isLoading} isStatusError={registration.registrations.isError} onRegister={registration.register} /></section></main>;
+  return <main className="public-listing event-detail-page"><Link className="back-link" to="/events">← All events</Link><section className="club-event-card event-detail-card"><Badge>{item.lifecycle_status.replaceAll('_', ' ')}</Badge><span className="eyebrow">{item.club_name}</span><h1>{item.event_name}</h1><p>{item.description || 'No event description provided.'}</p><p><CalendarDays size={15} /> {item.event_date} · {item.start_time}–{item.end_time}</p><p><MapPin size={15} /> {item.location}</p><p>{item.entry_fee === 0 ? 'Free entry' : `Registration fee: ₹${item.entry_fee.toFixed(2)}`}</p><p>{item.lifecycle_status === 'full' ? `${item.waitlist_count} students waitlisted; join the waitlist to be considered.` : item.lifecycle_status === 'registration_open' ? `${item.available_slots} seats available` : item.lifecycle_status === 'published' && item.registration_opens_at ? `Registration opens ${item.registration_opens_at.replace('T', ' ')}` : 'Registration is not open.'}</p><EventRegistrationButton event={item} registration={registration.getRegistration(item.event_id)} isPending={registration.pendingEventId === item.event_id} isAnyPending={registration.isPending} isStatusLoading={registration.registrations.isLoading} isStatusError={registration.registrations.isError} onRegister={registration.register} /></section><PublicGallery eventId={item.event_id} /></main>;
 }
 
 export function EventsPage() {

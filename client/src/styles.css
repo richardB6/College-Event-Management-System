@@ -772,3 +772,20 @@ a.campus-ticker-item:hover { color: var(--purple); text-decoration: underline; t
   .topbar-actions { gap: 10px; }
   .notification-popover { position: fixed; top: 62px; right: 12px; }
 }
+
+.gallery-grid { margin-top: 18px; }
+.gallery-card { border: 1px solid var(--line); background: var(--surface); cursor: pointer; text-align: left; overflow: hidden; }
+.gallery-card:hover { transform: translateY(-2px); border-color: var(--line-strong); }
+.gallery-cover { width: 100%; height: 180px; object-fit: cover; display: block; background: var(--canvas); }
+.gallery-cover-empty { display: grid; place-items: center; color: var(--muted); }
+.gallery-card h3, .gallery-card p, .gallery-card .club-event-meta { margin-left: 18px; margin-right: 18px; }
+.gallery-card h3 { margin-top: 14px; }
+.gallery-modal { position: fixed; inset: 0; z-index: 100; background: rgba(10, 14, 30, .94); display: grid; place-items: center; }
+.gallery-modal figure { max-width: min(88vw, 1100px); max-height: 86vh; margin: 0; text-align: center; }
+.gallery-modal figure img { max-width: min(88vw, 1100px); max-height: 78vh; object-fit: contain; }
+.gallery-modal figcaption { color: white; margin-top: 12px; }
+.gallery-close, .gallery-nav { position: absolute; border: 0; border-radius: 999px; width: 44px; height: 44px; display: grid; place-items: center; background: rgba(255,255,255,.12); color: white; cursor: pointer; }
+.gallery-close { top: 20px; right: 20px; }
+.gallery-nav { top: 50%; transform: translateY(-50%); }
+.gallery-prev { left: 20px; }
+.gallery-next { right: 20px; }

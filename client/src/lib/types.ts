@@ -13,6 +13,7 @@ export interface Student {
   student_id: number;
   usn: string | null;
   email: string | null;
+  phone?: string | null;
   fname: string;
   lname: string;
   full_name: string;
@@ -102,6 +103,29 @@ export interface Registration {
   waitlist_position?: number | null;
   promotion_expires_at?: string | null;
   created_at?: string;
+}
+
+export interface GalleryAlbum {
+  album_id: number;
+  club_id: number;
+  event_id: number | null;
+  title: string;
+  description: string;
+  cover_path: string | null;
+  image_count: number;
+  event_name?: string;
+  event_date?: string;
+  publication_status?: string;
+  created_at?: string;
+}
+
+export interface GalleryImage {
+  image_id: number;
+  album_id: number;
+  image_path: string;
+  thumbnail_path: string | null;
+  caption: string;
+  display_order: number;
 }
 
 export interface Notification {

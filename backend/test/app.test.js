@@ -45,6 +45,7 @@ async function registerStudent(agent, {
     usn,
     full_name,
     email,
+    phone,
     year = 2,
     department_code = 'CSE',
 }, expectedStatus = 201) {
@@ -55,6 +56,7 @@ async function registerStudent(agent, {
             usn,
             full_name,
             email,
+            phone: phone ?? `98765${String(usn.replace(/\D/g, '').slice(-5).padStart(5, '0'))}`,
             password: 'StudentPass123',
             password_confirmation: 'StudentPass123',
             year,
@@ -88,7 +90,7 @@ test('admin-created students without accounts return a valid detail profile with
     const token = await csrf(admin);
     const created = await admin.post('/api/admin/students')
         .set('X-CSRF-Token', token)
-        .send({ fname: 'New', lname: 'Student', year: 1, department_code: 'CSE' })
+        .send({ fname: 'New', lname: 'Student', year: 1, department_code: 'CSE', phone: '9876543210' })
         .expect(201);
 
     const detail = await admin.get(`/api/admin/students/${created.body.student_id}`).expect(200);
@@ -497,7 +499,7 @@ test('admin can manage campus records while rejecting invalid calendar dates', a
 
     const newStudent = await agent.post('/api/admin/students')
         .set('X-CSRF-Token', token)
-        .send({ fname: 'Mira', lname: 'Student', year: 1, department_code: 'AIML' })
+        .send({ fname: 'Mira', lname: 'Student', year: 1, department_code: 'AIML', phone: '9876543211' })
         .expect(201);
     await agent.patch(`/api/admin/students/${newStudent.body.student_id}`)
         .set('X-CSRF-Token', token)

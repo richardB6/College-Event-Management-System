@@ -7,7 +7,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { z } from 'zod';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../lib/api';
-import type { Club, DashboardData, Department, Event, PageResult, Registration, Student } from '../lib/types';
+import type { Club, DashboardData, Department, Event, GalleryAlbum, PageResult, Registration, Student } from '../lib/types';
 import { useAuth } from '../auth/AuthContext';
 import { Badge, Button, Card, EmptyState, Modal, PageLoader, useToast } from '../components/ui';
 
@@ -77,6 +77,11 @@ const studentSchema = z.object({
   lname: z.string().trim().min(1, 'Enter a last name.').max(60),
   year: z.coerce.number().int().min(1).max(4),
   department_code: z.string().min(1, 'Choose a department.'),
+  phone: z.string().trim().refine(value => {
+    let digits = value.replace(/[^0-9]/g, '');
+    if (digits.startsWith('91') && digits.length === 12) digits = digits.slice(2);
+    return digits.length === 10 && /^[6-9]\d{9}$/.test(digits) && /^[+\d\s\-()]+$/.test(value);
+  }, 'Enter a valid 10-digit Indian mobile number.'),
 });
 type StudentValues = z.infer<typeof studentSchema>;
 type StudentInput = z.input<typeof studentSchema>;
@@ -134,7 +139,8 @@ export function AdminStudentsPage() {
       lname: student.lname,
       year: student.year,
       department_code: student.department_code ?? '',
-    } : { fname: '', lname: '', year: 1, department_code: '' });
+      phone: student.phone ?? '',
+    } : { fname: '', lname: '', year: 1, department_code: '', phone: '' });
     setEditing(student ?? null);
   }
 
@@ -142,8 +148,8 @@ export function AdminStudentsPage() {
     <PageTitle eyebrow="CAMPUS COMMUNITY" title="Students" description="Manage student records and account access." action={<Button onClick={() => openForm()}><CirclePlus size={16} /> Add student</Button>} />
     <Card className="table-card">
       <div className="table-toolbar"><div><h2>Student directory</h2><p>Personal information is visible to authorized administrators only.</p></div><div className="toolbar-filters"><SearchBox value={search} onChange={setSearch} placeholder="Search name, USN, email…" /><select className="select-control" aria-label="Filter by department" value={department} onChange={event => setDepartment(event.target.value)}><option value="">All departments</option>{config.data?.departments.map(item => <option value={item.department_code} key={item.department_code}>{item.department_name}</option>)}</select><select className="select-control" aria-label="Filter by academic year" value={year} onChange={event => setYear(event.target.value)}><option value="">All years</option>{(config.data?.academic_years ?? [1, 2, 3, 4]).map(item => <option value={item} key={item}>{item} Year</option>)}</select><select className="select-control" aria-label="Filter by club membership" value={membership} onChange={event => setMembership(event.target.value)}><option value="">All membership states</option><option value="active">Has active membership</option><option value="none">No active membership</option></select><select className="select-control" aria-label="Filter by account status" value={accountStatus} onChange={event => setAccountStatus(event.target.value)}><option value="">All account states</option><option value="active">Active account</option><option value="suspended">Suspended account</option><option value="no_account">No login account</option></select></div></div>
-      {students.isLoading ? <PageLoader /> : students.isError ? <QueryError /> : students.data?.items.length ? <div className="responsive-table"><table><thead><tr><th>Student</th><th>USN</th><th>Year / department</th><th>Account</th><th>Actions</th></tr></thead><tbody>
-        {students.data.items.map(student => <tr key={student.student_id}><td><Link to={`/admin/students/${student.student_id}`} className="text-link"><strong>{student.full_name}</strong></Link><small>{student.email ?? 'No account email'}</small></td><td>{student.usn ?? <span className="muted-value">Not provided</span>}</td><td>Year {student.year}<small>{student.department_name ?? 'Unspecified (legacy)'}</small></td><td><Badge className={student.has_account ? '' : 'badge-neutral'}>{student.has_account ? student.account_status : 'No account'}</Badge></td><td><div className="table-actions"><Button variant="secondary" className="icon-action" onClick={() => openForm(student)} aria-label={`Edit ${student.full_name}`}><Pencil size={15} /></Button>{student.has_account && <Button variant="secondary" className="text-action" onClick={() => status.mutate(student)}>{student.account_status === 'active' ? 'Suspend' : 'Reactivate'}</Button>}<Button variant="danger" className="icon-action" onClick={() => window.confirm(`Delete ${student.full_name} and their registrations?`) && remove.mutate(student.student_id)} aria-label={`Delete ${student.full_name}`}><Trash2 size={15} /></Button></div></td></tr>)}
+      {students.isLoading ? <PageLoader /> : students.isError ? <QueryError /> : students.data?.items.length ? <div className="responsive-table"><table><thead><tr><th>Student</th><th>USN</th><th>Phone</th><th>Year / department</th><th>Account</th><th>Actions</th></tr></thead><tbody>
+        {students.data.items.map(student => <tr key={student.student_id}><td><Link to={`/admin/students/${student.student_id}`} className="text-link"><strong>{student.full_name}</strong></Link><small>{student.email ?? 'No account email'}</small></td><td>{student.usn ?? <span className="muted-value">Not provided</span>}</td><td>{student.phone ?? <span className="muted-value">Not provided</span>}</td><td>Year {student.year}<small>{student.department_name ?? 'Unspecified (legacy)'}</small></td><td><Badge className={student.has_account ? '' : 'badge-neutral'}>{student.has_account ? student.account_status : 'No account'}</Badge></td><td><div className="table-actions"><Button variant="secondary" className="icon-action" onClick={() => openForm(student)} aria-label={`Edit ${student.full_name}`}><Pencil size={15} /></Button>{student.has_account && <Button variant="secondary" className="text-action" onClick={() => status.mutate(student)}>{student.account_status === 'active' ? 'Suspend' : 'Reactivate'}</Button>}<Button variant="danger" className="icon-action" onClick={() => window.confirm(`Delete ${student.full_name} and their registrations?`) && remove.mutate(student.student_id)} aria-label={`Delete ${student.full_name}`}><Trash2 size={15} /></Button></div></td></tr>)}
       </tbody></table></div> : <EmptyState title="No students found" description={search ? 'Try another search.' : 'Add a student record to get started.'} />}
       {students.data && <Pagination page={students.data.page} limit={students.data.limit} total={students.data.total} onPageChange={setPage} />}
     </Card>
@@ -151,6 +157,7 @@ export function AdminStudentsPage() {
       <form className="modal-form" onSubmit={form.handleSubmit(values => save.mutate(values))}>
         <div className="form-row"><label className="form-field"><span>First name</span><input {...form.register('fname')} />{form.formState.errors.fname && <small className="field-error">{form.formState.errors.fname.message}</small>}</label><label className="form-field"><span>Last name</span><input {...form.register('lname')} />{form.formState.errors.lname && <small className="field-error">{form.formState.errors.lname.message}</small>}</label></div>
         <div className="form-row"><label className="form-field"><span>Year</span><select {...form.register('year')}>{(config.data?.academic_years ?? [1, 2, 3, 4]).map(item => <option value={item} key={item}>{item} Year</option>)}</select>{form.formState.errors.year && <small className="field-error">{form.formState.errors.year.message}</small>}</label><label className="form-field"><span>Department</span><select {...form.register('department_code')}><option value="">Choose department</option>{config.data?.departments.map(item => <option value={item.department_code} key={item.department_code}>{item.department_name}</option>)}</select>{form.formState.errors.department_code && <small className="field-error">{form.formState.errors.department_code.message}</small>}</label></div>
+        <label className="form-field"><span>Phone number</span><input {...form.register('phone')} type="tel" placeholder="+91 98765 43210" />{form.formState.errors.phone && <small className="field-error">{form.formState.errors.phone.message}</small>}</label>
         <div className="modal-actions"><Button type="button" variant="secondary" onClick={() => setEditing(undefined)}>Cancel</Button><Button disabled={save.isPending}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Add student'}</Button></div>
       </form>
     </Modal>
@@ -234,11 +241,58 @@ export function AdminClubDetailPage() {
     queryFn: ({ signal }) => api<AdminClubProfile>(`/admin/clubs/${clubId}`, { signal }),
     enabled: /^\d+$/.test(clubId),
   });
+  const [albumTitle, setAlbumTitle] = useState('');
+  const [albumDescription, setAlbumDescription] = useState('');
+  const [albumEventId, setAlbumEventId] = useState('');
+  const [selectedAlbumId, setSelectedAlbumId] = useState('');
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const queryClient = useQueryClient();
+  const notify = useToast();
+  const albums = useQuery({
+    queryKey: ['admin', 'club', clubId, 'albums'],
+    queryFn: ({ signal }) => api<GalleryAlbum[]>(`/admin/clubs/${clubId}/albums`, { signal }),
+    enabled: /^\d+$/.test(clubId),
+  });
+  const createAlbum = useMutation({
+    mutationFn: () => api<{ album_id: number }>(`/admin/clubs/${clubId}/albums`, {
+      method: 'POST',
+      body: JSON.stringify({ title: albumTitle, description: albumDescription, event_id: albumEventId ? Number(albumEventId) : null }),
+    }),
+    onSuccess: async result => {
+      setSelectedAlbumId(String(result.album_id));
+      setAlbumTitle('');
+      setAlbumDescription('');
+      await queryClient.invalidateQueries({ queryKey: ['admin', 'club', clubId, 'albums'] });
+      notify('Album created.');
+    },
+    onError: error => notify(error instanceof Error ? error.message : 'Could not create the album.', 'error'),
+  });
+  const uploadImages = useMutation({
+    mutationFn: () => {
+      const form = new FormData();
+      selectedFiles.forEach(file => form.append('images', file));
+      return api(`/admin/albums/${selectedAlbumId}/images`, { method: 'POST', body: form });
+    },
+    onSuccess: async () => {
+      setSelectedFiles([]);
+      await queryClient.invalidateQueries({ queryKey: ['admin', 'club', clubId, 'albums'] });
+      notify('Images uploaded.');
+    },
+    onError: error => notify(error instanceof Error ? error.message : 'Could not upload images.', 'error'),
+  });
+  const deleteAlbum = useMutation({
+    mutationFn: (albumId: number) => api(`/admin/albums/${albumId}`, { method: 'DELETE' }),
+    onSuccess: async () => {
+      setSelectedAlbumId('');
+      await queryClient.invalidateQueries({ queryKey: ['admin', 'club', clubId, 'albums'] });
+      notify('Album deleted.');
+    },
+  });
   if (query.isLoading) return <PageLoader label="Loading club details…" />;
   if (query.isError || !query.data) return <div className="portal-content"><QueryError message="This club and its participation details could not be loaded." /></div>;
   const { club, memberships, events } = query.data;
   return <div className="portal-content">
-    <PageTitle eyebrow="CAMPUS COMMUNITY / CLUB DETAILS" title={club.club_name} description="Club members and events hosted by this community." action={<Link className="button button-secondary" to="/admin/clubs"><ArrowLeft size={15} /> Club directory</Link>} />
+    <PageTitle eyebrow="CAMPUS COMMUNITY / CLUB DETAILS" title={club.club_name} description="Club members and events hosted by this community." action={<><a className="button button-secondary" href={`/api/admin/clubs/${clubId}/members/pdf?scope=all`}><ArrowDownRight size={15} /> Export PDF</a><Link className="button button-secondary" to="/admin/clubs"><ArrowLeft size={15} /> Club directory</Link></>} />
     <section className="admin-content-grid">
       <Card><span className="eyebrow">MEMBERS</span><h2>{memberships.filter(item => item.status === 'active').length} active members</h2><p>{memberships.length} membership records, including past members.</p></Card>
       <Card><span className="eyebrow">EVENTS</span><h2>{events.length} events</h2><p>All events hosted by this club.</p></Card>
@@ -246,6 +300,21 @@ export function AdminClubDetailPage() {
     <section className="portal-section">
       <div className="section-heading"><div><span className="eyebrow">COMMUNITY</span><h2>Members</h2></div></div>
       <Card className="table-card">{memberships.length ? <div className="responsive-table"><table><thead><tr><th>Student</th><th>Year / department</th><th>Designation</th><th>Status</th><th>Joined</th></tr></thead><tbody>{memberships.map(member => <tr key={member.membership_id}><td><Link className="text-link" to={`/admin/students/${member.student_id}`}><strong>{member.student_name}</strong></Link><small>{member.usn ?? 'No USN'}{member.email ? ` · ${member.email}` : ''}</small></td><td>Year {member.year}<small>{member.department_name ?? 'Unspecified department'}</small></td><td>{member.designation.replaceAll('_', ' ')}</td><td><Badge className={member.status === 'active' ? '' : 'badge-neutral'}>{member.status}</Badge></td><td>{new Date(member.joined_at.replace(' ', 'T') + 'Z').toLocaleDateString('en-IN')}</td></tr>)}</tbody></table></div> : <EmptyState title="No membership history" description="Students who join this club will appear here." />}</Card>
+    </section>
+    <section className="portal-section">
+      <div className="section-heading"><div><span className="eyebrow">PHOTO STORIES</span><h2>Gallery</h2></div></div>
+      <Card>
+        <form className="modal-form" onSubmit={event => { event.preventDefault(); createAlbum.mutate(); }}>
+          <div className="form-row">
+            <label className="form-field"><span>Album name</span><input value={albumTitle} onChange={event => setAlbumTitle(event.target.value)} required /></label>
+            <label className="form-field"><span>Event (optional)</span><select value={albumEventId} onChange={event => setAlbumEventId(event.target.value)}><option value="">General club album</option>{events.map(event => <option value={event.event_id} key={event.event_id}>{event.event_name}</option>)}</select></label>
+          </div>
+          <label className="form-field"><span>Description</span><textarea value={albumDescription} onChange={event => setAlbumDescription(event.target.value)} rows={3} /></label>
+          <div className="modal-actions"><Button disabled={createAlbum.isPending || !albumTitle.trim()}>{createAlbum.isPending ? 'Creating…' : 'Create album'}</Button></div>
+        </form>
+      </Card>
+      {albums.data?.length ? <Card className="table-card"><div className="responsive-table"><table><thead><tr><th>Album</th><th>Type</th><th>Photos</th><th>Actions</th></tr></thead><tbody>{albums.data.map(album => <tr key={album.album_id}><td><strong>{album.title}</strong><small>{album.description || 'No description'}</small></td><td>{album.event_name || 'General club activity'}</td><td>{album.image_count}</td><td><div className="table-actions"><Button variant="secondary" className="text-action" onClick={() => setSelectedAlbumId(String(album.album_id))}>Select</Button><Button variant="danger" className="text-action" onClick={() => window.confirm(`Delete ${album.title} and all its photographs?`) && deleteAlbum.mutate(album.album_id)}>Delete</Button></div></td></tr>)}</tbody></table></div></Card> : <EmptyState title="No albums yet" description="Create an album to begin organizing club photographs." />}
+      {selectedAlbumId && <Card><div className="table-toolbar"><div><h2>Upload photographs</h2><p>JPEG, PNG, or WebP. Up to 10 images per upload.</p></div></div><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => setSelectedFiles(Array.from(event.target.files ?? []))} /><div className="modal-actions"><Button disabled={!selectedFiles.length || uploadImages.isPending} onClick={() => uploadImages.mutate()}>{uploadImages.isPending ? 'Uploading…' : `Upload ${selectedFiles.length || ''} image${selectedFiles.length === 1 ? '' : 's'}`}</Button></div></Card>}
     </section>
     <section className="portal-section">
       <div className="section-heading"><div><span className="eyebrow">CLUB CALENDAR</span><h2>Events</h2></div></div>
@@ -734,7 +803,7 @@ export function AdminEventDetailPage() {
   if (query.isError || !query.data) return <div className="portal-content"><QueryError message="This event and its registration details could not be loaded." /></div>;
   const { event, registrations } = query.data;
   return <div className="portal-content">
-    <PageTitle eyebrow="CAMPUS CALENDAR / EVENT DETAILS" title={event.event_name} description="Event information and every student registration." action={<Link className="button button-secondary" to={`${basePath}/events`}><ArrowLeft size={15} /> Events</Link>} />
+    <PageTitle eyebrow="CAMPUS CALENDAR / EVENT DETAILS" title={event.event_name} description="Event information and every student registration." action={<><a className="button button-secondary" href={`/api/admin/events/${eventId}/participants/pdf?scope=all`}><ArrowDownRight size={15} /> Export PDF</a><Link className="button button-secondary" to={`${basePath}/events`}><ArrowLeft size={15} /> Events</Link></>} />
     <section className="admin-content-grid">
       <Card><span className="eyebrow">EVENT INFORMATION</span><h2>{event.event_name}</h2><p>{event.description || 'No description provided.'}</p><p>{event.event_date} · {event.start_time}–{event.end_time}</p><p>{event.location} · {event.category}</p><p>Hosted by {isOrganizer ? event.club_name : <Link className="text-link" to={`/admin/clubs/${event.club_id}`}>{event.club_name}</Link>}</p><p>Status: <Badge>{event.lifecycle_status.replaceAll('_', ' ')}</Badge></p><p>Entry fee: {event.entry_fee === 0 ? 'Free' : `₹${event.entry_fee.toFixed(2)}`}</p></Card>
       <Card><span className="eyebrow">PARTICIPATION</span><h2>{registrations.filter(item => ['confirmed', 'promotion_pending'].includes(item.status ?? '')).length} confirmed</h2><p>{registrations.length} total registrations · {event.waitlist_count} waitlisted</p><p>{event.available_slots} places available of {event.capacity}</p></Card>

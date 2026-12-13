@@ -8,6 +8,7 @@ const { rateLimit } = require('express-rate-limit');
 const helmet = require('helmet');
 const bcrypt = require('bcryptjs');
 const { z } = require('zod');
+const PDFDocument = require('pdfkit');
 const SQLiteSessionStore = require('./session-store');
 const {
     ACADEMIC_YEARS,
@@ -44,6 +45,21 @@ function normalizeEmail(email) {
     return email.trim().toLowerCase();
 }
 
+function normalizeIndianPhone(input) {
+    if (typeof input !== 'string') return null;
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    if (!/^\+?[0-9\s\-()]+$/.test(trimmed)) {
+        throw new HttpError(400, 'Enter a valid Indian mobile number.');
+    }
+    let digits = trimmed.replace(/[^0-9]/g, '');
+    if (digits.startsWith('91') && digits.length === 12) digits = digits.slice(2);
+    if (digits.length !== 10 || !/^[6-9]\d{9}$/.test(digits)) {
+        throw new HttpError(400, 'Enter a valid 10-digit Indian mobile number.');
+    }
+    return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+}
+
 function isGmailAddress(email) {
     return email.toLowerCase().endsWith('@gmail.com');
 }
@@ -70,6 +86,7 @@ function serializeStudent(row) {
         student_id: row.student_id,
         usn: row.usn,
         email: row.email,
+        phone: row.phone ?? null,
         fname: row.fname,
         lname: row.lname,
         full_name: `${row.fname} ${row.lname}`,
@@ -121,12 +138,24 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
     const app = express();
     const registrationService = createRegistrationService(db);
     const clubImageDirectory = path.join(__dirname, 'uploads', 'clubs');
+    const galleryImageDirectory = path.join(__dirname, 'uploads', 'gallery');
+    fs.mkdirSync(galleryImageDirectory, { recursive: true });
     const clubImageUpload = multer({
         storage: multer.memoryStorage(),
         limits: { fileSize: 5 * 1024 * 1024, files: 1 },
         fileFilter: (_req, file, callback) => {
             if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
                 return callback(new HttpError(400, 'Upload a JPEG, PNG, or WebP image.'));
+            }
+            callback(null, true);
+        },
+    });
+    const galleryImageUpload = multer({
+        storage: multer.memoryStorage(),
+        limits: { fileSize: 10 * 1024 * 1024, files: 10 },
+        fileFilter: (_req, file, callback) => {
+            if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+                return callback(new HttpError(400, 'Upload JPEG, PNG, or WebP images.'));
             }
             callback(null, true);
         },
@@ -176,6 +205,10 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         immutable: true,
         maxAge: production ? '1h' : 0,
     }));
+    app.use('/uploads/gallery', express.static(galleryImageDirectory, {
+        fallthrough: false,
+        maxAge: production ? '1h' : 0,
+    }));
 
     const authLimiter = rateLimit({
         windowMs: 15 * 60 * 1000,
@@ -198,6 +231,14 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         .max(30, 'USN is too long.')
         .refine(value => usnRegex.test(value), 'USN does not match the configured university format.');
     const nameSchema = z.string().trim().min(1, 'This field is required.').max(60, 'Name must be 60 characters or fewer.');
+    const phoneSchema = z.string().transform((value, ctx) => {
+        try {
+            return normalizeIndianPhone(value);
+        } catch (error) {
+            ctx.addIssue({ code: 'custom', message: error.message });
+            return z.NEVER;
+        }
+    }).nullable().optional();
     const departmentSchema = z.enum(DEPARTMENTS.map(item => item.department_code));
     const yearSchema = z.coerce.number().int().min(1).max(4);
     const registrationSchema = z.object({
@@ -449,6 +490,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
             usn: usnSchema,
             full_name: z.string().trim().min(2, 'Enter your full name.').max(120, 'Name must be 120 characters or fewer.'),
             email: emailSchema,
+            phone: z.string(),
             password: passwordSchema,
             password_confirmation: z.string(),
             year: yearSchema,
@@ -458,15 +500,16 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
             path: ['password_confirmation'],
         }), req.body);
         const email = normalizeEmail(body.email);
+        const phone = normalizeIndianPhone(body.phone);
         const nameParts = body.full_name.split(/\s+/);
         const fname = nameParts.shift();
         const lname = nameParts.join(' ') || fname;
         const department = DEPARTMENTS.find(item => item.department_code === body.department_code);
         const passwordHash = await bcrypt.hash(body.password, 12);
         const result = db.prepare(`
-            INSERT INTO STUDENT (fname, lname, year, branch, department_code, usn, email, password_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(fname, lname, body.year, department.department_name, body.department_code, body.usn, email, passwordHash);
+            INSERT INTO STUDENT (fname, lname, year, branch, department_code, usn, email, phone, password_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(fname, lname, body.year, department.department_name, body.department_code, body.usn, email, phone, passwordHash);
         const studentId = Number(result.lastInsertRowid);
         const user = { id: studentId, role: 'student' };
         audit(user, 'student.register', 'student', studentId);
@@ -673,6 +716,44 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         if (!event) return next(new HttpError(404, 'Event not found.'));
         res.json(serializePublicEvent(event));
     });
+    app.get('/api/public/clubs/:id/albums', (req, res, next) => {
+        const club = db.prepare('SELECT club_id FROM CLUB WHERE club_id = ?').get(req.params.id);
+        if (!club) return next(new HttpError(404, 'Club not found.'));
+        const albums = db.prepare(`
+            SELECT a.*, e.event_name, e.event_date,
+                (SELECT COUNT(*) FROM GALLERY_IMAGE gi WHERE gi.album_id = a.album_id) AS image_count,
+                COALESCE((SELECT image_path FROM GALLERY_IMAGE gi WHERE gi.image_id = a.cover_image_id),
+                         (SELECT image_path FROM GALLERY_IMAGE gi WHERE gi.album_id = a.album_id ORDER BY gi.display_order, gi.image_id LIMIT 1)) AS cover_path
+            FROM GALLERY_ALBUM a LEFT JOIN EVENT e ON e.event_id = a.event_id
+            WHERE a.club_id = ? AND a.publication_status = 'published'
+            ORDER BY COALESCE(e.event_date, a.created_at) DESC, a.created_at DESC
+        `).all(club.club_id);
+        res.json(albums);
+    });
+    app.get('/api/public/events/:id/albums', (req, res, next) => {
+        const event = db.prepare('SELECT event_id FROM EVENT WHERE event_id = ?').get(req.params.id);
+        if (!event) return next(new HttpError(404, 'Event not found.'));
+        res.json(db.prepare(`
+            SELECT a.*, (SELECT COUNT(*) FROM GALLERY_IMAGE gi WHERE gi.album_id = a.album_id) AS image_count,
+                COALESCE((SELECT image_path FROM GALLERY_IMAGE gi WHERE gi.image_id = a.cover_image_id),
+                         (SELECT image_path FROM GALLERY_IMAGE gi WHERE gi.album_id = a.album_id ORDER BY gi.display_order, gi.image_id LIMIT 1)) AS cover_path
+            FROM GALLERY_ALBUM a WHERE a.event_id = ? AND a.publication_status = 'published'
+            ORDER BY a.created_at DESC
+        `).all(event.event_id));
+    });
+    app.get('/api/public/albums/:id', (req, res, next) => {
+        const album = db.prepare(`
+            SELECT a.*, e.event_name, e.event_date
+            FROM GALLERY_ALBUM a LEFT JOIN EVENT e ON e.event_id = a.event_id
+            WHERE a.album_id = ? AND a.publication_status = 'published'
+        `).get(req.params.id);
+        if (!album) return next(new HttpError(404, 'Album not found.'));
+        const images = db.prepare(`
+            SELECT image_id, album_id, image_path, thumbnail_path, caption, display_order
+            FROM GALLERY_IMAGE WHERE album_id = ? ORDER BY display_order, image_id
+        `).all(album.album_id);
+        res.json({ album, images });
+    });
     app.get('/api/public/config', (_req, res) => {
         res.json({ usn_pattern: usnRegex.source, academic_years: ACADEMIC_YEARS, departments: DEPARTMENTS });
     });
@@ -687,7 +768,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
     app.get('/api/student/profile', requireStudent, (req, res, next) => {
         const student = db.prepare(`
             SELECT s.student_id, s.usn, s.email, s.fname, s.lname, s.year, s.branch,
-                s.department_code, d.department_name, s.account_status,
+                s.department_code, d.department_name, s.phone, s.account_status,
                 (s.password_hash IS NOT NULL) AS has_account, s.created_at
             FROM STUDENT s LEFT JOIN DEPARTMENTS d ON d.department_code = s.department_code
             WHERE s.student_id = ? AND s.account_status = 'active'
@@ -703,7 +784,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
                 email: emailSchema,
                 year: yearSchema,
                 department_code: departmentSchema,
-            }), req.body);
+            }).strict(), req.body);
             const names = body.full_name.split(/\s+/);
             const fname = names.shift();
             const lname = names.join(' ') || fname;
@@ -715,7 +796,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
             audit(req.session.user, 'student.profile.update', 'student', req.session.user.id);
             const updated = db.prepare(`
                 SELECT s.student_id, s.usn, s.email, s.fname, s.lname, s.year, s.branch,
-                    s.department_code, d.department_name, s.account_status,
+                    s.department_code, d.department_name, s.phone, s.account_status,
                     (s.password_hash IS NOT NULL) AS has_account, s.created_at
                 FROM STUDENT s LEFT JOIN DEPARTMENTS d ON d.department_code = s.department_code
                 WHERE s.student_id = ?
@@ -923,7 +1004,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         return { items, page, limit, total };
     }
 
-    const studentColumns = 's.student_id, s.usn, s.email, s.fname, s.lname, s.year, s.branch, s.department_code, d.department_name, s.account_status, (s.password_hash IS NOT NULL) AS has_account, s.created_at';
+    const studentColumns = 's.student_id, s.usn, s.email, s.phone, s.fname, s.lname, s.year, s.branch, s.department_code, d.department_name, s.account_status, (s.password_hash IS NOT NULL) AS has_account, s.created_at';
     app.get('/api/admin/students', requireAdmin, (req, res) => {
         const page = Math.max(1, Math.min(100000, Number.parseInt(req.query.page, 10) || 1));
         const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 25));
@@ -935,7 +1016,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         const conditions = [];
         const bindings = {};
         if (search) {
-            conditions.push('(s.fname LIKE @query OR s.lname LIKE @query OR s.usn LIKE @query OR s.email LIKE @query)');
+            conditions.push('(s.fname LIKE @query OR s.lname LIKE @query OR s.usn LIKE @query OR s.email LIKE @query OR s.phone LIKE @query)');
             bindings.query = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
         }
         if (departmentCode) {
@@ -1072,13 +1153,137 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         }
         res.json(listPage(req, 'CLUB', '*', ['club_name', 'category', 'description'], 'club_id DESC'));
     });
+    app.get('/api/admin/clubs/:id/albums', requireEventManager, asyncRoute((req, res) => {
+        const clubId = Number(req.params.id);
+        assertCanManageClub(req.session.user, clubId);
+        const albums = db.prepare(`
+            SELECT a.*, e.event_name, e.event_date,
+                (SELECT COUNT(*) FROM GALLERY_IMAGE gi WHERE gi.album_id = a.album_id) AS image_count,
+                COALESCE((SELECT image_path FROM GALLERY_IMAGE gi WHERE gi.image_id = a.cover_image_id),
+                         (SELECT image_path FROM GALLERY_IMAGE gi WHERE gi.album_id = a.album_id ORDER BY gi.display_order, gi.image_id LIMIT 1)) AS cover_path
+            FROM GALLERY_ALBUM a LEFT JOIN EVENT e ON e.event_id = a.event_id
+            WHERE a.club_id = ? ORDER BY a.created_at DESC
+        `).all(clubId);
+        res.json(albums);
+    }));
+    app.post('/api/admin/clubs/:id/albums', ...eventManagerMutation((req, res) => {
+        const clubId = Number(req.params.id);
+        assertCanManageClub(req.session.user, clubId);
+        const body = validate(z.object({
+            title: z.string().trim().min(1).max(160),
+            description: z.string().trim().max(5000).optional(),
+            event_id: z.union([z.coerce.number().int().positive(), z.null()]).optional(),
+            publication_status: z.enum(['draft', 'published']).optional(),
+        }).strict(), req.body);
+        if (body.event_id) {
+            const event = db.prepare('SELECT club_id FROM EVENT WHERE event_id = ?').get(body.event_id);
+            if (!event || event.club_id !== clubId) throw new HttpError(400, 'Choose an event belonging to this club.');
+        }
+        const result = db.prepare(`
+            INSERT INTO GALLERY_ALBUM (club_id, event_id, title, description, publication_status, created_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+        `).run(clubId, body.event_id ?? null, body.title, body.description ?? '', body.publication_status ?? 'published', req.session.user.id);
+        audit(req.session.user, 'gallery.album.create', 'gallery_album', result.lastInsertRowid);
+        res.status(201).json({ album_id: Number(result.lastInsertRowid) });
+    }));
+    app.patch('/api/admin/albums/:id', ...eventManagerMutation((req, res) => {
+        const album = db.prepare('SELECT * FROM GALLERY_ALBUM WHERE album_id = ?').get(req.params.id);
+        if (!album) throw new HttpError(404, 'Album not found.');
+        assertCanManageClub(req.session.user, album.club_id);
+        const body = validate(z.object({
+            title: z.string().trim().min(1).max(160).optional(),
+            description: z.string().trim().max(5000).optional(),
+            publication_status: z.enum(['draft', 'published']).optional(),
+            cover_image_id: z.union([z.coerce.number().int().positive(), z.null()]).optional(),
+        }).strict(), req.body);
+        if (body.cover_image_id) {
+            const image = db.prepare('SELECT album_id FROM GALLERY_IMAGE WHERE image_id = ?').get(body.cover_image_id);
+            if (!image || image.album_id !== album.album_id) throw new HttpError(400, 'Choose an image from this album.');
+        }
+        const fields = [];
+        const values = [];
+        for (const key of ['title', 'description', 'publication_status', 'cover_image_id']) {
+            if (Object.hasOwn(body, key)) { fields.push(`${key} = ?`); values.push(body[key] ?? null); }
+        }
+        if (!fields.length) throw new HttpError(400, 'Provide album changes.');
+        fields.push('updated_at = CURRENT_TIMESTAMP');
+        values.push(album.album_id);
+        db.prepare(`UPDATE GALLERY_ALBUM SET ${fields.join(', ')} WHERE album_id = ?`).run(...values);
+        audit(req.session.user, 'gallery.album.update', 'gallery_album', album.album_id);
+        res.json({ message: 'Album updated.' });
+    }));
+    app.delete('/api/admin/albums/:id', ...eventManagerMutation((req, res) => {
+        const album = db.prepare('SELECT * FROM GALLERY_ALBUM WHERE album_id = ?').get(req.params.id);
+        if (!album) throw new HttpError(404, 'Album not found.');
+        assertCanManageClub(req.session.user, album.club_id);
+        const images = db.prepare('SELECT image_path FROM GALLERY_IMAGE WHERE album_id = ?').all(album.album_id);
+        db.prepare('DELETE FROM GALLERY_ALBUM WHERE album_id = ?').run(album.album_id);
+        for (const image of images) {
+            const file = path.basename(image.image_path);
+            const fullPath = path.join(galleryImageDirectory, file);
+            if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+        }
+        audit(req.session.user, 'gallery.album.delete', 'gallery_album', album.album_id);
+        res.status(204).end();
+    }));
+    app.post('/api/admin/albums/:id/images', requireEventManager, requireCsrf, galleryImageUpload.array('images', 10), asyncRoute((req, res, next) => {
+        const album = db.prepare('SELECT * FROM GALLERY_ALBUM WHERE album_id = ?').get(req.params.id);
+        if (!album) return next(new HttpError(404, 'Album not found.'));
+        assertCanManageClub(req.session.user, album.club_id);
+        if (!req.files?.length) return next(new HttpError(400, 'Choose at least one image.'));
+        const inserted = db.transaction(() => req.files.map((file, offset) => {
+            const bytes = file.buffer;
+            const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+            const isPng = bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+            const isWebp = bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+            const extension = isJpeg ? 'jpg' : isPng ? 'png' : isWebp ? 'webp' : null;
+            if (!extension) throw new HttpError(400, 'The uploaded file is not a valid JPEG, PNG, or WebP image.');
+            const filename = `${crypto.randomUUID()}.${extension}`;
+            fs.writeFileSync(path.join(galleryImageDirectory, filename), bytes, { flag: 'wx' });
+            const maxOrder = db.prepare('SELECT COALESCE(MAX(display_order), -1) AS value FROM GALLERY_IMAGE WHERE album_id = ?').get(album.album_id).value;
+            const result = db.prepare(`
+                INSERT INTO GALLERY_IMAGE (album_id, image_path, caption, display_order, uploaded_by)
+                VALUES (?, ?, ?, ?, ?)
+            `).run(album.album_id, `/uploads/gallery/${filename}`, '', maxOrder + offset + 1, req.session.user.id);
+            return { image_id: Number(result.lastInsertRowid), image_path: `/uploads/gallery/${filename}` };
+        }));
+        const images = inserted();
+        audit(req.session.user, 'gallery.images.upload', 'gallery_album', album.album_id, `${images.length} images`);
+        res.status(201).json({ images });
+    }));
+    app.patch('/api/admin/albums/:albumId/images/:imageId', ...eventManagerMutation((req, res) => {
+        const image = db.prepare('SELECT gi.*, ga.club_id FROM GALLERY_IMAGE gi JOIN GALLERY_ALBUM ga ON ga.album_id = gi.album_id WHERE gi.image_id = ? AND gi.album_id = ?')
+            .get(req.params.imageId, req.params.albumId);
+        if (!image) throw new HttpError(404, 'Image not found.');
+        assertCanManageClub(req.session.user, image.club_id);
+        const body = validate(z.object({ caption: z.string().trim().max(500).optional(), display_order: z.coerce.number().int().min(0).optional() }).strict(), req.body);
+        const fields = []; const values = [];
+        if (Object.hasOwn(body, 'caption')) { fields.push('caption = ?'); values.push(body.caption); }
+        if (Object.hasOwn(body, 'display_order')) { fields.push('display_order = ?'); values.push(body.display_order); }
+        if (!fields.length) throw new HttpError(400, 'Provide image changes.');
+        values.push(image.image_id);
+        db.prepare(`UPDATE GALLERY_IMAGE SET ${fields.join(', ')} WHERE image_id = ?`).run(...values);
+        res.json({ message: 'Image updated.' });
+    }));
+    app.delete('/api/admin/albums/:albumId/images/:imageId', ...eventManagerMutation((req, res) => {
+        const image = db.prepare('SELECT gi.*, ga.club_id FROM GALLERY_IMAGE gi JOIN GALLERY_ALBUM ga ON ga.album_id = gi.album_id WHERE gi.image_id = ? AND gi.album_id = ?')
+            .get(req.params.imageId, req.params.albumId);
+        if (!image) throw new HttpError(404, 'Image not found.');
+        assertCanManageClub(req.session.user, image.club_id);
+        db.prepare('UPDATE GALLERY_ALBUM SET cover_image_id = NULL WHERE cover_image_id = ?').run(image.image_id);
+        db.prepare('DELETE FROM GALLERY_IMAGE WHERE image_id = ?').run(image.image_id);
+        const fullPath = path.join(galleryImageDirectory, path.basename(image.image_path));
+        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+        audit(req.session.user, 'gallery.image.delete', 'gallery_image', image.image_id);
+        res.status(204).end();
+    }));
     app.get('/api/admin/clubs/:id', requireEventManager, asyncRoute((req, res) => {
         const club = db.prepare('SELECT * FROM CLUB WHERE club_id = ?').get(req.params.id);
         if (!club) throw new HttpError(404, 'Club not found.');
         assertCanManageClub(req.session.user, club.club_id);
         const memberships = db.prepare(`
             SELECT m.membership_id, m.student_id, s.fname || ' ' || s.lname AS student_name,
-                s.usn, s.email, s.year, d.department_name, m.designation, m.status, m.joined_at
+                s.usn, s.email, s.phone, s.year, d.department_name, m.designation, m.status, m.joined_at
             FROM CLUB_MEMBERSHIPS m
             JOIN STUDENT s ON s.student_id = m.student_id
             LEFT JOIN DEPARTMENTS d ON d.department_code = s.department_code
@@ -1126,7 +1331,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         assertCanManageClub(req.session.user, event.club_id);
         const registrations = db.prepare(`
             SELECT r.reg_id, r.student_id, s.fname || ' ' || s.lname AS student_name,
-                s.usn, s.email, s.year, d.department_name, r.entry_fee, r.status,
+                s.usn, s.email, s.phone, s.year, d.department_name, r.entry_fee, r.status,
                 r.waitlist_position, r.created_at AS registered_at, r.promotion_expires_at
             FROM REGISTRATION r
             JOIN STUDENT s ON s.student_id = r.student_id
@@ -1135,6 +1340,128 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
             ORDER BY r.created_at DESC, r.reg_id DESC
         `).all(event.event_id);
         res.json({ event: serializePublicEvent(event), registrations });
+    }));
+    app.get('/api/admin/clubs/:id/members/pdf', requireEventManager, asyncRoute((req, res) => {
+        const clubId = Number(req.params.id);
+        assertCanManageClub(req.session.user, clubId);
+        const club = db.prepare('SELECT club_name FROM CLUB WHERE club_id = ?').get(clubId);
+        if (!club) throw new HttpError(404, 'Club not found.');
+        const includeEmail = req.query.include_email === 'true';
+        const includePhone = req.query.include_phone === 'true';
+        const scope = req.query.scope === 'filtered' ? 'filtered' : 'all';
+        const conditions = ['m.club_id = ?'];
+        const bindings = [clubId];
+        if (scope === 'filtered') {
+            if (typeof req.query.search === 'string' && req.query.search.trim()) {
+                conditions.push('(s.fname LIKE ? OR s.lname LIKE ? OR s.usn LIKE ? OR s.email LIKE ? OR s.phone LIKE ?)');
+                const query = `%${req.query.search.trim().replace(/[\\%_]/g, '\\$&')}%`;
+                bindings.push(query, query, query, query, query);
+            }
+            if (['active', 'left', 'suspended'].includes(req.query.status)) {
+                conditions.push('m.status = ?'); bindings.push(req.query.status);
+            }
+        }
+        const rows = db.prepare(`
+            SELECT s.fname || ' ' || s.lname AS student_name, s.usn, s.department_code,
+                d.department_name, s.email, s.phone, s.year, m.status, m.joined_at
+            FROM CLUB_MEMBERSHIPS m JOIN STUDENT s ON s.student_id = m.student_id
+            LEFT JOIN DEPARTMENTS d ON d.department_code = s.department_code
+            WHERE ${conditions.join(' AND ')} ORDER BY s.lname, s.fname
+        `).all(...bindings);
+        const date = new Date().toISOString().slice(0, 10);
+        const safeName = club.club_name.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'Club';
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}_Members_${date}.pdf"`);
+        const doc = new PDFDocument({ size: 'A4', margin: 36, layout: includeEmail || includePhone ? 'landscape' : 'portrait' });
+        doc.pipe(res);
+        doc.fontSize(16).text('ClubHub', { align: 'right' }).fontSize(20).text('CLUB MEMBERSHIP REPORT');
+        doc.moveDown(0.3).fontSize(11).text(`Club: ${club.club_name}`);
+        doc.text(`Total exported members: ${rows.length}`);
+        doc.text(`Scope: ${scope === 'all' ? 'All memberships' : 'Currently applied filters'}`);
+        doc.text(`Generation date: ${date}`);
+        doc.moveDown();
+        const headers = ['S.No.', 'Student', 'USN', 'Department', 'Year', 'Status'];
+        if (includeEmail) headers.push('Email');
+        if (includePhone) headers.push('Phone');
+        let y = doc.y;
+        doc.fontSize(8);
+        headers.forEach((header, index) => doc.text(header, 36 + index * ((doc.page.width - 72) / headers.length), y, { width: (doc.page.width - 72) / headers.length - 4 }));
+        y += 18;
+        rows.forEach((row, index) => {
+            if (y > doc.page.height - 70) { doc.addPage(); y = 36; }
+            const values = [String(index + 1), row.student_name, row.usn || '—', row.department_name || '—', `Year ${row.year}`, row.status];
+            if (includeEmail) values.push(row.email || '—');
+            if (includePhone) values.push(row.phone || 'Not provided');
+            doc.fontSize(8);
+            values.forEach((value, columnIndex) => doc.text(String(value), 36 + columnIndex * ((doc.page.width - 72) / headers.length), y, { width: (doc.page.width - 72) / headers.length - 4 }));
+            y += 24;
+        });
+        const pages = doc.bufferedPageRange();
+        for (let index = 0; index < pages.count; index += 1) {
+            doc.switchToPage(index);
+            doc.fontSize(8).text(`Page ${index + 1} of ${pages.count} · Generated by ClubHub · ${date}`, 36, doc.page.height - 48, { align: 'center' });
+        }
+        doc.end();
+    }));
+    app.get('/api/admin/events/:id/participants/pdf', requireEventManager, asyncRoute((req, res) => {
+        const eventId = Number(req.params.id);
+        const event = db.prepare(`${publicEventsQuery} WHERE e.event_id = ?`).get(eventId);
+        if (!event) throw new HttpError(404, 'Event not found.');
+        assertCanManageClub(req.session.user, event.club_id);
+        const includeEmail = req.query.include_email === 'true';
+        const includePhone = req.query.include_phone === 'true';
+        const scope = typeof req.query.scope === 'string' ? req.query.scope : 'all';
+        const conditions = ['r.event_id = ?']; const bindings = [eventId];
+        if (scope === 'confirmed') { conditions.push("r.status IN ('confirmed', 'promotion_pending')"); }
+        else if (scope === 'waitlisted') { conditions.push("r.status = 'waitlisted'"); }
+        else if (scope === 'filtered') {
+            if (typeof req.query.search === 'string' && req.query.search.trim()) {
+                conditions.push('(s.fname LIKE ? OR s.lname LIKE ? OR s.usn LIKE ?)');
+                const query = `%${req.query.search.trim().replace(/[\\%_]/g, '\\$&')}%`;
+                bindings.push(query, query, query);
+            }
+            if (['confirmed', 'waitlisted', 'cancelled', 'promotion_pending', 'promotion_expired'].includes(req.query.status)) {
+                conditions.push('r.status = ?'); bindings.push(req.query.status);
+            }
+        }
+        const rows = db.prepare(`
+            SELECT s.fname || ' ' || s.lname AS student_name, s.usn, d.department_name, s.year,
+                s.email, s.phone, r.status, r.created_at
+            FROM REGISTRATION r JOIN STUDENT s ON s.student_id = r.student_id
+            LEFT JOIN DEPARTMENTS d ON d.department_code = s.department_code
+            WHERE ${conditions.join(' AND ')} ORDER BY r.created_at, r.reg_id
+        `).all(...bindings);
+        const date = new Date().toISOString().slice(0, 10);
+        const safeName = event.event_name.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'Event';
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}_Participants_${date}.pdf"`);
+        const doc = new PDFDocument({ size: 'A4', margin: 36, layout: includeEmail || includePhone ? 'landscape' : 'portrait' });
+        doc.pipe(res);
+        doc.fontSize(16).text('ClubHub', { align: 'right' }).fontSize(20).text('EVENT PARTICIPANT REPORT');
+        doc.moveDown(0.3).fontSize(11).text(`Event: ${event.event_name}`).text(`Club: ${event.club_name}`).text(`Event date: ${event.event_date}`);
+        doc.text(`Total exported registrations: ${rows.length}`).text(`Scope: ${scope}`).text(`Generation date: ${date}`);
+        doc.moveDown();
+        const headers = ['S.No.', 'Student', 'USN', 'Department', 'Year', 'Status'];
+        if (includeEmail) headers.push('Email');
+        if (includePhone) headers.push('Phone');
+        let y = doc.y;
+        doc.fontSize(8);
+        headers.forEach((header, index) => doc.text(header, 36 + index * ((doc.page.width - 72) / headers.length), y, { width: (doc.page.width - 72) / headers.length - 4 }));
+        y += 18;
+        rows.forEach((row, index) => {
+            if (y > doc.page.height - 70) { doc.addPage(); y = 36; }
+            const values = [String(index + 1), row.student_name, row.usn || '—', row.department_name || '—', `Year ${row.year}`, row.status];
+            if (includeEmail) values.push(row.email || '—');
+            if (includePhone) values.push(row.phone || 'Not provided');
+            values.forEach((value, columnIndex) => doc.text(String(value), 36 + columnIndex * ((doc.page.width - 72) / headers.length), y, { width: (doc.page.width - 72) / headers.length - 4 }));
+            y += 24;
+        });
+        const pages = doc.bufferedPageRange();
+        for (let index = 0; index < pages.count; index += 1) {
+            doc.switchToPage(index);
+            doc.fontSize(8).text(`Page ${index + 1} of ${pages.count} · Generated by ClubHub · ${date}`, 36, doc.page.height - 48, { align: 'center' });
+        }
+        doc.end();
     }));
     app.get('/api/admin/registrations', requireEventManager, (req, res) => {
         const page = Math.max(1, Math.min(100000, Number.parseInt(req.query.page, 10) || 1));
@@ -1301,11 +1628,13 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
             year: yearSchema,
             department_code: departmentInputSchema.optional(),
             branch: departmentInputSchema.optional(),
+            phone: z.string().optional(),
         }).refine(value => value.department_code || value.branch, 'Choose a valid department.');
         const values = validate(studentSchema, body);
         const departmentValue = values.department_code || values.branch;
         const department = DEPARTMENTS.find(item => item.department_code === departmentValue || item.department_name === departmentValue);
-        return { fname: values.fname, lname: values.lname, year: values.year, department_code: department.department_code };
+        const phone = Object.hasOwn(values, 'phone') ? normalizeIndianPhone(values.phone) : null;
+        return { fname: values.fname, lname: values.lname, year: values.year, department_code: department.department_code, phone };
     }
 
     app.post('/api/admin/students', ...adminMutation((req, res) => {
@@ -1314,12 +1643,14 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
             lname: nameSchema,
             year: yearSchema,
             department_code: departmentSchema,
+            phone: z.string(),
         }).strict(), req.body);
         const department = DEPARTMENTS.find(item => item.department_code === body.department_code);
+        const phone = normalizeIndianPhone(body.phone);
         const result = db.prepare(`
-            INSERT INTO STUDENT (fname, lname, year, branch, department_code, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        `).run(body.fname, body.lname, body.year, department.department_name, body.department_code);
+            INSERT INTO STUDENT (fname, lname, year, branch, department_code, phone, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        `).run(body.fname, body.lname, body.year, department.department_name, body.department_code, phone);
         audit(req.session.user, 'admin.student.create', 'student', result.lastInsertRowid);
         res.status(201).json({ student_id: Number(result.lastInsertRowid) });
     }));
@@ -1329,12 +1660,16 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
             lname: nameSchema,
             year: yearSchema,
             department_code: departmentSchema,
+            phone: z.string().optional(),
         }).strict(), req.body);
         const department = DEPARTMENTS.find(item => item.department_code === body.department_code);
+        const phone = Object.hasOwn(body, 'phone') ? normalizeIndianPhone(body.phone) : null;
+        const phoneClause = phone ? 'phone = ?, ' : '';
+        const phoneBindings = phone ? [phone] : [];
         const result = db.prepare(`
-            UPDATE STUDENT SET fname = ?, lname = ?, year = ?, branch = ?, department_code = ?, updated_at = CURRENT_TIMESTAMP
+            UPDATE STUDENT SET fname = ?, lname = ?, year = ?, branch = ?, department_code = ?, ${phoneClause}updated_at = CURRENT_TIMESTAMP
             WHERE student_id = ?
-        `).run(body.fname, body.lname, body.year, department.department_name, body.department_code, req.params.id);
+        `).run(body.fname, body.lname, body.year, department.department_name, body.department_code, ...phoneBindings, req.params.id);
         if (!result.changes) throw new HttpError(404, 'Student not found.');
         audit(req.session.user, 'admin.student.update', 'student', req.params.id);
         res.json({ message: 'Student updated.' });
@@ -1495,7 +1830,7 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
         `).get(...bindings).count;
         const items = db.prepare(`
             SELECT m.membership_id, m.student_id, s.fname || ' ' || s.lname AS student_name,
-                s.usn, s.year, d.department_name, m.designation, m.joined_at
+                s.usn, s.email, s.phone, s.year, d.department_name, m.designation, m.joined_at
             FROM CLUB_MEMBERSHIPS m JOIN STUDENT s ON s.student_id = m.student_id
             LEFT JOIN DEPARTMENTS d ON d.department_code = s.department_code
             WHERE ${where} ORDER BY s.lname COLLATE NOCASE, s.fname COLLATE NOCASE
@@ -1820,18 +2155,21 @@ function createApp({ db, sessionSecret = process.env.SESSION_SECRET, usnPattern 
     app.post('/api/students', ...adminMutation((req, res) => {
         const body = createStudent(req.body);
         const department = DEPARTMENTS.find(item => item.department_code === body.department_code);
-        const result = db.prepare('INSERT INTO STUDENT (fname, lname, year, branch, department_code) VALUES (?, ?, ?, ?, ?)')
-            .run(body.fname, body.lname, body.year, department.department_name, department.department_code);
+        if (!body.phone) throw new HttpError(400, 'Enter a valid phone number for the new student.');
+        const result = db.prepare('INSERT INTO STUDENT (fname, lname, year, branch, department_code, phone) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(body.fname, body.lname, body.year, department.department_name, department.department_code, body.phone);
         audit(req.session.user, 'admin.student.create', 'student', result.lastInsertRowid);
         res.status(201).json({ message: 'Student added', student_id: Number(result.lastInsertRowid) });
     }));
     app.put('/api/students/:id', ...adminMutation((req, res) => {
         const body = createStudent(req.body);
         const department = DEPARTMENTS.find(item => item.department_code === body.department_code);
+        const phoneClause = body.phone ? 'phone = ?, ' : '';
+        const phoneBindings = body.phone ? [body.phone] : [];
         const result = db.prepare(`
-            UPDATE STUDENT SET fname = ?, lname = ?, year = ?, branch = ?, department_code = ?, updated_at = CURRENT_TIMESTAMP
+            UPDATE STUDENT SET fname = ?, lname = ?, year = ?, branch = ?, department_code = ?, ${phoneClause}updated_at = CURRENT_TIMESTAMP
             WHERE student_id = ?
-        `).run(body.fname, body.lname, body.year, department.department_name, department.department_code, req.params.id);
+        `).run(body.fname, body.lname, body.year, department.department_name, department.department_code, ...phoneBindings, req.params.id);
         if (!result.changes) throw new HttpError(404, 'Student not found.');
         audit(req.session.user, 'admin.student.update', 'student', req.params.id);
         res.json({ message: 'Student updated' });

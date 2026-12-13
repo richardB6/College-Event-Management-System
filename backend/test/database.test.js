@@ -55,7 +55,7 @@ test('migration adds account tables while preserving all legacy records and rela
 
     migrateDatabase(db);
 
-    assert.equal(db.pragma('user_version', { simple: true }), 6);
+    assert.equal(db.pragma('user_version', { simple: true }), 7);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM STUDENT').get().count, 2);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM CLUB').get().count, 1);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM EVENT').get().count, 1);
@@ -88,6 +88,8 @@ test('migration opens seeded events immediately and closes registration when eve
     t.after(() => db.close());
     db.exec(`
         CREATE TABLE CLUB (club_id INTEGER PRIMARY KEY, club_name TEXT NOT NULL);
+        CREATE TABLE STUDENT (student_id INTEGER PRIMARY KEY);
+        CREATE TABLE ADMINS (admin_id INTEGER PRIMARY KEY, email TEXT NOT NULL);
         CREATE TABLE EVENT (
             event_id INTEGER PRIMARY KEY,
             event_date TEXT NOT NULL,

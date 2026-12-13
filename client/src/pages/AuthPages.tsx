@@ -23,6 +23,11 @@ const loginSchema = z.object({
   usn: z.string().trim().min(1, 'Enter your university seat number.'),
   password: z.string().min(1, 'Enter your password.'),
 });
+const indianPhone = z.string().trim().refine(value => {
+  let digits = value.replace(/[^0-9]/g, '');
+  if (digits.startsWith('91') && digits.length === 12) digits = digits.slice(2);
+  return digits.length === 10 && /^[6-9]\d{9}$/.test(digits) && /^[+\d\s\-()]+$/.test(value);
+}, 'Enter a valid 10-digit Indian mobile number.');
 const adminSchema = z.object({ email: gmail, password: z.string().min(1, 'Enter your password.') });
 const registrationSchema = (pattern: string) => z.object({
   usn: z.string().trim().toUpperCase().refine(value => {
@@ -30,6 +35,7 @@ const registrationSchema = (pattern: string) => z.object({
   }, 'Enter a USN that matches the university format.'),
   full_name: z.string().trim().min(2, 'Enter your full name.').max(120),
   email: gmail,
+  phone: indianPhone,
   password,
   password_confirmation: z.string(),
   year: z.coerce.number().int().min(1).max(4),
@@ -149,6 +155,7 @@ export function StudentRegisterPage() {
         <label className="form-field"><span>University seat number</span><input {...register('usn')} placeholder="e.g. 2BU24CS001" autoComplete="username" autoCapitalize="characters" />{errors.usn && <small className="field-error">{errors.usn.message}</small>}</label>
         <label className="form-field"><span>Full name</span><input {...register('full_name')} placeholder="Your name as it appears at university" autoComplete="name" />{errors.full_name && <small className="field-error">{errors.full_name.message}</small>}</label>
         <label className="form-field"><span>Gmail address</span><input {...register('email')} type="email" placeholder="you@gmail.com" autoComplete="email" />{errors.email && <small className="field-error">{errors.email.message}</small>}</label>
+        <label className="form-field"><span>Phone number</span><input {...register('phone')} type="tel" placeholder="+91 98765 43210" autoComplete="tel" />{errors.phone && <small className="field-error">{errors.phone.message}</small>}</label>
         <div className="form-row">
           <label className="form-field"><span>Year of study</span><select {...register('year')}><option value="">Choose year</option>{(patternQuery.data?.academic_years ?? [1, 2, 3, 4]).map(year => <option value={year} key={year}>{year}{year === 1 ? 'st' : year === 2 ? 'nd' : year === 3 ? 'rd' : 'th'} Year</option>)}</select>{errors.year && <small className="field-error">Choose a year.</small>}</label>
           <label className="form-field"><span>Department</span><select {...register('department_code')} defaultValue=""><option value="" disabled>Choose department</option>{patternQuery.data?.departments.map(department => <option value={department.department_code} key={department.department_code}>{department.department_name}</option>)}</select>{errors.department_code && <small className="field-error">{errors.department_code.message}</small>}</label>
